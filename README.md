@@ -12,12 +12,11 @@ Video editing from the command line, for people and AI agents. A video is a **pr
 
 ## Getting started
 
-On macOS, with [Rust](https://rustup.rs) and [Homebrew](https://brew.sh) installed. Installing takes a few minutes, most of it downloading Chromium (about 135 MB) and building:
+On macOS, with [Homebrew](https://brew.sh). Homebrew builds karka from source: a few minutes, plus Homebrew's Rust (about 2 GB with LLVM) the first time if you do not have it, and Chromium (about 135 MB):
 
 ```bash
-brew install ffmpeg
-git clone https://github.com/saikksub/karkataka && cd karkataka
-scripts/install.sh                            # installs the karka command for your user
+brew tap saikksub/karkataka https://github.com/saikksub/karkataka
+brew install --HEAD karka                     # also installs FFmpeg
 
 karka new ~/my-video                          # a 1920x1080 project with one scene (--size phone for 9:16)
 karka render ~/my-video                       # ~/my-video/out/my-video.mp4, with a progress bar
@@ -25,7 +24,7 @@ karka render ~/my-video --scale 2             # the same video in 4K
 karka studio ~/my-video                       # edit it at http://127.0.0.1:4000/
 ```
 
-If the installer says so, add `~/.local/bin` to your PATH first.
+Update with `brew upgrade --fetch-HEAD karka`. Without Homebrew, or to work on karka itself, install from a clone instead: see [Setup](#setup).
 
 Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [Setup](#setup) explains each step, and [Quick start](#quick-start) shows what to do next.
 
@@ -46,7 +45,7 @@ Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [S
 
 ## Setup
 
-Do this once. You need Rust (stable) and FFmpeg. Node.js and pnpm are needed only to work on Karkataka itself (see [Build and test](#build-and-test)).
+Installing from a clone, without Homebrew ([Getting started](#getting-started) has the Homebrew way). Do this once. You need Rust (stable), FFmpeg, and CMake and Ninja (`brew install cmake ninja`) to build CEF's C++ wrapper. Node.js and pnpm are needed only to work on Karkataka itself (see [Build and test](#build-and-test)).
 
 **1. Install FFmpeg.** Karkataka does not ship it. Every frame is piped into the `ffmpeg` command, so it must be on your `PATH`.
 

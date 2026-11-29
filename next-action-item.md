@@ -24,7 +24,7 @@ Rules for this file:
 9. **`OnAcceleratedPaint` GPU path.** Frames go from Chromium to the encoder without a CPU copy. Only worth it after item 6 (profiling).
 10. **npm packages in scenes.** Scenes compile inside karka's Chromium with no bundler, so they can import only solid-js, the runtime and project files (2026-11-16). Option: let a project vendor ES modules into a folder that the import map serves.
 11. **Studio: audio in the preview, and cancelling a render.** The preview is silent, and a render stops only when the Studio tab closes (2026-11-15).
-12. **Install without building.** `scripts/install.sh` (2026-11-16) builds a release app and links `~/.local/bin/karka`, but people still need Rust, the repo and a build. `cargo install karka` (0.0.0 on crates.io) cannot run on macOS: CEF needs an .app, and `bundle-karka` runs `cargo build` in the checkout. Ship a prebuilt release `karka.app` (zip on GitHub Releases, then a Homebrew tap).
+12. **Install without building.** `scripts/install.sh` and the Homebrew formula (`Formula/karka.rb`, HEAD only; 2026-11-16) both build from source, so people still wait for a build and Homebrew pulls its own Rust (~2 GB). `cargo install karka` (0.0.0 on crates.io) cannot run on macOS: CEF needs an .app, and `bundle-karka` runs `cargo build` in the checkout. Ship a prebuilt release `karka.app` (zip on GitHub Releases) and a cask, or a bottle. First: tag a release and give the formula a `url` and `sha256`, so `brew install karka` works without `--HEAD`.
 
 ## Bench
 
