@@ -238,9 +238,13 @@ struct EngineArgs {
     /// Worker count for multi mode [default: what the probe allows, at least 2]
     #[arg(long)]
     workers: Option<u32>,
-    /// Paint on the CPU instead of the GPU
-    #[arg(long)]
+    /// Paint on the CPU. Without --software or --gpu, render times both on a few frames first
+    /// (videos of 600 frames or more) and takes the faster
+    #[arg(long, conflicts_with = "gpu")]
     software: bool,
+    /// Paint on the GPU, without the trial
+    #[arg(long)]
+    gpu: bool,
 }
 
 /// `karka new --size`.
@@ -365,12 +369,12 @@ fn run(command: Command) -> Result<Value, Failure> {
                 let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
                 let page = page.page(&target, scale)?;
                 let (workers, why) = engine.workers(page.frames)?;
-                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), workers, workers_why: why, gpu: !engine.software })?
+                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), workers, workers_why: why, gpu: engine.paint() })?
             } else {
                 page.none_for_project()?;
                 types::ensure(&crate::project::page::locate(&target).1)?;
                 let workers = |frames| engine.workers(frames);
-                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), workers: &workers, scale, gpu: !engine.software })?
+                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), workers: &workers, scale, gpu: engine.paint() })?
             };
             // The whole command: cutting video frames, rendering, encoding and mixing audio.
             result["started_at"] = json!(crate::progress::utc(started));
@@ -384,12 +388,17 @@ fn run(command: Command) -> Result<Value, Failure> {
         }
         Command::Smoke { out, frames, page, engine } => {
             let (workers, why) = engine.workers(frames)?;
-            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), page: page.as_deref(), workers, workers_why: why, gpu: !engine.software })?)
+            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), page: page.as_deref(), workers, workers_why: why, gpu: engine.paint().unwrap_or(true) })?)
         }
     }
 }
 
 impl EngineArgs {
+    /// GPU or CPU painting as asked, or `None` to let the render choose.
+    fn paint(&self) -> Option<bool> {
+        (self.software || self.gpu).then_some(self.gpu)
+    }
+
     fn workers(&self, frames: u32) -> Result<(u32, String), String> {
         choose_workers(self.mode, self.workers, frames, || probe::plan(&probe::probe(), frames))
     }

@@ -18,7 +18,7 @@ mkdir -p "$out"
 expected="2.8 3.8 4.8 5.8 6.8 7.8 8.8 9.8 10.8 11.8 12.0 13.2"
 
 failed=0
-for mode in "" "--software"; do
+for mode in "--gpu" "--software"; do
   mp4=$out/quiz${mode// /_}.mp4
   # shellcheck disable=SC2086
   json=$("$KARKA" render examples/c-quiz --out "$mp4" $mode --json 2>/dev/null || true)
@@ -40,7 +40,7 @@ for mode in "" "--software"; do
         problems+=("sound $((i + 1)) starts at ${got[$i]} s, expected ${want[$i]} s")
     done
   fi
-  label=${mode:-gpu}
+  label=${mode#--}
   if [[ ${#problems[@]} == 0 ]]; then
     echo "ok      $label"
   else

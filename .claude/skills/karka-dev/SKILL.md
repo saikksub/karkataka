@@ -30,7 +30,7 @@ tests/examples/edit.sh; tests/examples/c-quiz.sh             # end to end, ~1 mi
 
 ## Speed changes
 
-Compare with Remotion every time: `bench/run.sh "karka:--software" "karka:" "remotion:--hardware-acceleration=if-possible"`.
+Compare with Remotion every time: `bench/run.sh "karka:--software" "karka:--gpu" "remotion:--hardware-acceleration=if-possible"`.
 - The Remotion copy lives in `~/Test/my-video/src/karka-bench/`. Leave the rest of that project alone.
 - Remotion renders on `--port=3917`.
 - The machine is an M1 with 8 GB, so check `sysctl vm.swapusage` before trusting a slow run.

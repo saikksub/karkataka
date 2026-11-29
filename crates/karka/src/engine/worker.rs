@@ -33,6 +33,33 @@ where
     })
 }
 
+/// Frames per second of `job` painting `warmup + timed` consecutive frames from the middle of the
+/// video, in one worker. Only the last `timed` count: Chromium's start and the GPU's first slow
+/// frames are left out.
+pub(crate) fn trial_fps(job: &Job, warmup: u32, timed: u32) -> Result<f64, String> {
+    let exe = std::env::current_exe().ok().ok_or("cannot find the karka executable")?;
+    let first = job.frames.saturating_sub(warmup + timed) / 2;
+    let trial = Job { frames: first + warmup + timed, ..*job };
+    // Worker `first` of 1 renders frames first, first + 1, ... below trial.frames.
+    run_workers(1, |_| spawn_worker(&exe, &trial, first, 1), |inboxes| {
+        let mut clock = None;
+        let mut painted = 0u32;
+        for record in inboxes[0].iter() {
+            if record?.0 == REPORT_RECORD {
+                break;
+            }
+            painted += 1;
+            if painted == warmup {
+                clock = Some(std::time::Instant::now());
+            }
+        }
+        let secs = clock.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        // A worker that dies without an error record ends the stream early.
+        let complete = painted == warmup + timed && secs > 0.0;
+        complete.then(|| f64::from(timed) / secs).ok_or_else(|| "the paint trial ended before its last frame".to_string())
+    })
+}
+
 /// The report record after a worker's last frame, if it sent one.
 fn report(inbox: &Inbox) -> Option<String> {
     match inbox.recv() {

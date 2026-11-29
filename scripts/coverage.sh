@@ -87,6 +87,11 @@ expect_error render "$out/props.html" --out /dev/null/x.mp4
 expect_error render "$out/props.html" --frames 2 --mode single --workers 2
 expect_error render "$out/props.html" --frames 2 --out "$out/r/x.mp4" --encoder no-such-encoder
 expect_error render "$out/no-set-frame.html" --frames 1 --out "$out/r/x.mp4"
+# Auto painting: a long enough video times GPU and CPU first; a broken page fails in that trial.
+printf '<script type="module">window.__setFrame = () => {};</script>' > "$out/blank.html"
+"$KARKA" render "$out/blank.html" --frames 600 --width 72 --height 2 --out "$out/r/trial.mp4" --json | grep -q '"gpu_why":"auto: trial'
+echo "render with a paint trial ok"
+expect_error render "$out/no-set-frame.html" --frames 600 --out "$out/r/x.mp4"
 # Size and frame rate, and still frames (a page loaded as a file, so it can use the image next to it).
 ffmpeg -loglevel error -y -f lavfi -i color=c=blue:size=64x64 -frames:v 1 "$out/blue.png"
 printf '<style>body{margin:0}</style><img id="i" src="blue.png" style="width:100%%;height:100%%"><script type="module">window.__setFrame = () => document.getElementById("i").decode();</script>' > "$out/image.html"

@@ -213,7 +213,7 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 
 **Bigger output with `--scale`.** `still` and `render` take `--scale 2` (up to 4), which renders the project at 2x its size: a 1920x1080 project becomes a 3840x2160 (4K) video, and a 1080x1920 one becomes 2160x3840. The layout stays the same; text, shapes and CSS are drawn sharp at the bigger size, while images and video clips are scaled up. To make a project 4K for good instead, set its size: `karka set . project width=3840 height=2160`, and size the scenes for it.
 
-`still`, `render` and `smoke` take `--software`, which paints on the CPU (faster for most videos; the GPU is faster for 3D transforms and filters). `render` and `smoke` also take:
+**GPU or CPU painting.** Neither is faster everywhere: the GPU wins on 3D transforms and filters, the CPU on most other scenes. So `render` picks for each video. For a video of 600 frames or more, it first paints 40 frames from the middle with each (about 3 s), and renders with the faster. Shorter videos paint on the GPU, because the trial would cost more than it saves. The result's `gpu_why` says what happened. `--gpu` or `--software` skips the trial; `still` and `smoke` use the GPU unless given `--software`. `render` and `smoke` also take:
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
 - `--workers N`: the number of processes in `multi` mode;
 - `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU.
@@ -312,7 +312,7 @@ scripts/coverage.sh --html   # also writes target/coverage/html/index.html
 
 It runs the unit tests, real renders in every mode, and every error path it can trigger (bad options, missing or failing ffmpeg, broken pages, a damaged CEF framework, workers that fail), using an instrumented build in `target/coverage`, so your normal build and app are not touched. It fails unless every line ran at least once (in a unit test or a real run) and every function ran, closures included. The real runs cover projects (every command, a scene that does not compile, a project with problems) and a `karka studio` session.
 
-**5. End-to-end tests** (about a minute). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with the GPU and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time.
+**5. End-to-end tests** (about a minute). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time.
 
 ```bash
 tests/examples/edit.sh
@@ -326,7 +326,7 @@ To add a scene, add `tests/scenes/<name>.html`. It defines `window.scene = (n) =
 `bench/scene.html` is a 300-frame, 1080x1920 scene. A Remotion copy draws the same picture in `~/Test/my-video/src/karka-bench/` (set `REMOTION_DIR` if yours is elsewhere). Build and refresh the app first (step 2 above), then:
 
 ```bash
-bench/run.sh "karka:--software" "karka:" "remotion:--hardware-acceleration=if-possible"
+bench/run.sh "karka:--software" "karka:--gpu" "remotion:--hardware-acceleration=if-possible"
 ```
 
 Each setup runs 3 times. Results on an Apple M1 with 8 GB:

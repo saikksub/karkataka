@@ -32,18 +32,28 @@ pub struct Options<'a> {
     pub encoder: Option<&'a str>,
     pub workers: u32,
     pub workers_why: String,
-    pub gpu: bool,
+    /// GPU or CPU painting; `None` runs a short trial of both and takes the faster.
+    pub gpu: Option<bool>,
 }
 
 pub fn run(opts: Options) -> Result<Value, String> {
     let page = &opts.page;
     let loaded = load(page)?;
-    let job = page.job(&loaded.url, opts.workers, opts.gpu);
+    let job = page.job(&loaded.url, opts.workers, opts.gpu.unwrap_or(true));
     let (width, height) = job.size();
     // yuv420p video, which every player supports, needs even sizes.
     if width % 2 == 1 || height % 2 == 1 {
         return Err(format!("video width and height must be even (got {width}x{height})"));
     }
+    let (gpu, gpu_why) = match opts.gpu {
+        Some(gpu) => (gpu, if gpu { "--gpu" } else { "--software" }.to_string()),
+        None => {
+            crate::progress::stage("Timing GPU and CPU painting on a few frames");
+            crate::engine::choose_gpu(&job)?
+        }
+    };
+    let job = crate::engine::Job { gpu, ..job };
+    crate::progress::stage(&format!("Painting on the {} ({gpu_why})", if gpu { "GPU" } else { "CPU" }));
     create_parent(opts.out)?;
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
     let mut video = crate::encode::Encoder::spawn(opts.out, width, height, page.fps, encoder)?;
@@ -78,7 +88,8 @@ pub fn run(opts: Options) -> Result<Value, String> {
         "encoder": encoder,
         "workers": opts.workers,
         "workers_why": opts.workers_why,
-        "gpu": opts.gpu,
+        "gpu": gpu,
+        "gpu_why": gpu_why,
         "render_fps": (page.frames as f64 / render_secs * 10.0).round() / 10.0,
     }))
 }

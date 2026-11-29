@@ -17,7 +17,7 @@ karka still <dir> --frame 45 --json   # PNG in <dir>/out/; Read the PNG to check
 karka render <dir> --json             # <dir>/out/<name>.mp4; --scale 2 for 2160x3840 / 4K
 ```
 
-Check 2–3 stills (start, middle, end of each scene) before a full render. Use `--software` for faster painting unless the scene leans on 3D transforms or filters.
+Check 2–3 stills (start, middle, end of each scene) before a full render. Leave out `--gpu`/`--software`: `render` times both on videos of 600+ frames and takes the faster (`gpu_why` in the result).
 
 ## Editing the timeline
 

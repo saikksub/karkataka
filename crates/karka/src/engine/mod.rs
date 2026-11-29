@@ -73,6 +73,40 @@ where
     }
 }
 
+/// Frames each paint mode renders in the trial before timing starts, then frames timed.
+const TRIAL_WARMUP: u32 = 10;
+const TRIAL_FRAMES: u32 = 30;
+/// Shorter videos skip the trial and paint on the GPU: two extra Chromium starts cost more than
+/// the faster mode could save.
+// shortcut: calibrated on one 8 GB M1, where the trial costs ~3 s; re-measure on other machines.
+const MIN_TRIAL_VIDEO: u32 = 600;
+
+/// Paint on the GPU or the CPU, whichever renders `job` faster, and say why. Neither wins
+/// everywhere: the GPU is faster for 3D transforms and filters, the CPU for most other scenes.
+pub fn choose_gpu(job: &Job) -> Result<(bool, String), String> {
+    check(job)?;
+    if job.frames < MIN_TRIAL_VIDEO {
+        return Ok((true, format!("auto: under {MIN_TRIAL_VIDEO} frames, so no trial; GPU")));
+    }
+    let gpu = worker::trial_fps(&Job { gpu: true, ..*job }, TRIAL_WARMUP, TRIAL_FRAMES)?;
+    let cpu = worker::trial_fps(&Job { gpu: false, ..*job }, TRIAL_WARMUP, TRIAL_FRAMES)?;
+    Ok(faster(gpu, cpu))
+}
+
+fn faster(gpu_fps: f64, cpu_fps: f64) -> (bool, String) {
+    let gpu = gpu_fps >= cpu_fps;
+    (gpu, format!("auto: trial of {TRIAL_FRAMES} frames: GPU {gpu_fps:.0} fps, CPU {cpu_fps:.0} fps; {}", if gpu { "GPU" } else { "CPU" }))
+}
+
+#[test]
+fn the_faster_paint_mode_wins() {
+    assert!(faster(64.0, 47.0).0);
+    let (gpu, why) = faster(22.0, 39.0);
+    assert!(!gpu && why.ends_with("GPU 22 fps, CPU 39 fps; CPU"), "{why}");
+    let short = Job { url: "", width: 1920, height: 1080, scale: 1, frames: MIN_TRIAL_VIDEO - 1, workers: 1, gpu: false };
+    assert!(choose_gpu(&short).unwrap().0, "short videos skip the trial and use the GPU");
+}
+
 /// Render only frame `n` of `job`, in this process, and return its BGRA pixels.
 pub fn render_frame(job: &Job, n: u32) -> Result<Vec<u8>, String> {
     check(job)?;

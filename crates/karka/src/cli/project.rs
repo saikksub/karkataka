@@ -216,7 +216,8 @@ pub struct RenderArgs<'a> {
     /// Picks the worker count for the project's length, and says why.
     pub workers: &'a dyn Fn(u32) -> Result<(u32, String), String>,
     pub scale: u32,
-    pub gpu: bool,
+    /// `None`: try both, take the faster (see `render::Options::gpu`).
+    pub gpu: Option<bool>,
 }
 
 pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
