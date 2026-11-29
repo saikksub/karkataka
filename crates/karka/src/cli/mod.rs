@@ -128,6 +128,9 @@ enum Command {
         /// Paint on the CPU instead of the GPU
         #[arg(long)]
         software: bool,
+        /// Picture size as a multiple of the page's: 2 gives 2160x3840 from 1080x1920, 0.5 a half-size preview
+        #[arg(long, default_value_t = 1.0)]
+        scale: f64,
         #[command(flatten)]
         page: PageArgs,
     },
@@ -140,6 +143,9 @@ enum Command {
         /// Print a JSON line to stderr as each frame is done: {"frame": <frames done>, "frames": <total>}
         #[arg(long)]
         progress: bool,
+        /// Video size as a multiple of the page's: 2 gives 4K from 1080p (drawn sharp, not stretched), 0.5 a half-size preview
+        #[arg(long, default_value_t = 1.0)]
+        scale: f64,
         #[command(flatten)]
         page: PageArgs,
         #[command(flatten)]
@@ -308,26 +314,26 @@ fn run(command: Command) -> Result<Value, Failure> {
         Command::Move { project, clip, start, track } => project::move_clip(&project, &clip, start, track.as_deref()),
         Command::Split { project, clip, at } => project::split(&project, &clip, at),
         Command::Remove { project, id } => project::remove(&project, &id),
-        Command::Still { target, frame, out, software, page } if is_page(&target) => {
+        Command::Still { target, frame, out, software, scale, page } if is_page(&target) => {
             let out = out.unwrap_or(PathBuf::from("out/still.png"));
-            Ok(page.page(&target).and_then(|p| render::still(&p, frame, &out, !software))?)
+            Ok(page.page(&target).and_then(|p| render::still(&p, frame, &out, !software, scale))?)
         }
-        Command::Still { target, frame, out, software, page } => {
+        Command::Still { target, frame, out, software, scale, page } => {
             page.none_for_project()?;
             types::ensure(&crate::project::page::locate(&target).1)?;
-            project::still(&target, frame, out.as_deref(), !software)
+            project::still(&target, frame, out.as_deref(), !software, scale)
         }
-        Command::Render { target, out, progress, page, engine } if is_page(&target) => {
+        Command::Render { target, out, progress, scale, page, engine } if is_page(&target) => {
             let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
             let page = page.page(&target)?;
             let (workers, why) = engine.workers(page.frames)?;
-            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), workers, workers_why: why, gpu: !engine.software })?)
+            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), workers, workers_why: why, gpu: !engine.software, scale })?)
         }
-        Command::Render { target, out, progress, page, engine } => {
+        Command::Render { target, out, progress, scale, page, engine } => {
             page.none_for_project()?;
             types::ensure(&crate::project::page::locate(&target).1)?;
             let workers = |frames| engine.workers(frames);
-            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), workers: &workers, gpu: !engine.software })
+            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), workers: &workers, gpu: !engine.software, scale })
         }
         Command::Studio { project, port } => {
             types::ensure(&crate::project::page::locate(&project).1)?;

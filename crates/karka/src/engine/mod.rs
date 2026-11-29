@@ -14,6 +14,8 @@ pub use page::{data_url, file_url};
 
 /// The marker row holds 24 bits of frame number (see `page`): 6 days at 30 fps.
 const MAX_FRAMES: u32 = 1 << page::MARKER_BITS;
+/// The most pixels per CSS pixel: 4 turns 1080x1920 into 4320x7680 (130 MB a frame).
+pub const MAX_SCALE: u32 = 4;
 /// The marker row is 26 cells of 4 px.
 const MIN_WIDTH: u32 = page::MARKER_WIDTH as u32;
 
@@ -31,6 +33,10 @@ pub struct Job<'a> {
     pub workers: u32,
     /// GPU raster and compositing. `false` uses Chromium's CPU (software) compositing.
     pub gpu: bool,
+    /// Device scale factor: pixels painted per CSS pixel. The page still lays out at `width` x
+    /// `height`, but frames come back `scale` times as wide and tall (1 to `MAX_SCALE`), sharp
+    /// rather than stretched: a 1080x1920 video with scale 2 is a 2160x3840 picture.
+    pub scale: u32,
     /// Ask the page for its report (its audio clips) before frame 0. That makes the page show
     /// every frame once, so a still, which has no use for audio, leaves it out.
     pub report: bool,
@@ -83,6 +89,9 @@ fn check(job: &Job) -> Result<(), String> {
     if job.width < MIN_WIDTH || job.height == 0 {
         return Err(format!("the video must be at least {MIN_WIDTH} px wide and 1 px tall (got {}x{})", job.width, job.height));
     }
+    if !(1..=MAX_SCALE).contains(&job.scale) {
+        return Err(format!("the scale must be from 1 to {MAX_SCALE} (got {})", job.scale));
+    }
     if job.frames > MAX_FRAMES {
         return Err(format!("at most {MAX_FRAMES} frames per render (got {})", job.frames));
     }
@@ -91,8 +100,10 @@ fn check(job: &Job) -> Result<(), String> {
 
 #[test]
 fn rejects_sizes_and_lengths_it_cannot_render() {
-    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true, report: true };
+    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true, scale: 1, report: true };
     assert!(check(&job).is_ok());
+    assert!(check(&Job { scale: 0, ..job }).unwrap_err().contains("from 1 to 4"));
+    assert!(check(&Job { scale: 5, ..job }).is_err());
     assert!(check(&Job { width: 103, ..job }).unwrap_err().contains("104 px"));
     assert!(check(&Job { height: 0, ..job }).is_err());
     assert!(check(&Job { frames: MAX_FRAMES + 1, ..job }).unwrap_err().contains("16777216"));

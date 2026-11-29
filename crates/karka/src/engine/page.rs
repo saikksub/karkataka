@@ -62,11 +62,15 @@ pub(crate) fn frame_script(n: u32) -> String {
     format!("window.__karkaFrame({n})")
 }
 
-/// Frame number in the marker row of a `width` x (`height` + 1) BGRA paint, if the row is drawn.
-pub(crate) fn read_marker(pixels: &[u8], width: usize, height: usize) -> Option<u32> {
-    let row = &pixels[height * width * 4..(height + 1) * width * 4];
+/// Frame number in the marker row of a BGRA paint, if the row is drawn. The paint is `width` px
+/// wide with `height` px of video above the marker row, which is `scale` px tall (a device scale
+/// factor of `scale` paints each CSS px as `scale` x `scale` px, so the marker's 4 x 1 CSS px
+/// cells are `4 * scale` x `scale`).
+pub(crate) fn read_marker(pixels: &[u8], width: usize, height: usize, scale: usize) -> Option<u32> {
+    let y = height + scale / 2;
+    let row = &pixels[y * width * 4..(y + 1) * width * 4];
     let cell = |i: usize| -> Option<bool> {
-        let at = (i * MARKER_CELL + MARKER_CELL / 2) * 4;
+        let at = (i * MARKER_CELL + MARKER_CELL / 2) * scale * 4;
         match row[at..at + 4] {
             [b, g, r, 255] if b < 16 && g < 16 && r < 16 => Some(false),
             [b, g, r, 255] if b > 239 && g > 239 && r > 239 => Some(true),
@@ -128,22 +132,43 @@ fn reads_marker_row() {
         }
     };
     // Not drawn yet (transparent): no frame.
-    assert_eq!(read_marker(&px, w, h), None);
+    assert_eq!(read_marker(&px, w, h, 1), None);
     for i in 0..MARKER_BITS {
         set(&mut px, i, [1, 4].contains(&i));
     }
     // Sentinels swapped: the row is not trusted.
     set(&mut px, MARKER_BITS, false);
     set(&mut px, MARKER_BITS + 1, true);
-    assert_eq!(read_marker(&px, w, h), None);
+    assert_eq!(read_marker(&px, w, h, 1), None);
     set(&mut px, MARKER_BITS, true);
     set(&mut px, MARKER_BITS + 1, false);
-    assert_eq!(read_marker(&px, w, h), Some(0b10010));
+    assert_eq!(read_marker(&px, w, h, 1), Some(0b10010));
     // A frame number past what 16 bits could hold.
     for i in 0..MARKER_BITS {
         set(&mut px, i, [0, 20].contains(&i));
     }
-    assert_eq!(read_marker(&px, w, h), Some((1 << 20) | 1));
+    assert_eq!(read_marker(&px, w, h, 1), Some((1 << 20) | 1));
+}
+
+#[test]
+fn reads_the_marker_row_at_a_device_scale_factor() {
+    // At scale 3 each cell is 12 x 3 px, below 2 * 3 = 6 rows of video.
+    let (scale, w, h) = (3, MARKER_WIDTH * 3, 6);
+    let mut px = vec![0u8; w * (h + scale) * 4];
+    let mut paint = |cell: usize, white: bool| {
+        for row in h..h + scale {
+            for x in cell * MARKER_CELL * scale..(cell + 1) * MARKER_CELL * scale {
+                let at = (row * w + x) * 4;
+                px[at..at + 4].copy_from_slice(&[if white { 255 } else { 0 }, if white { 255 } else { 0 }, if white { 255 } else { 0 }, 255]);
+            }
+        }
+    };
+    for i in 0..MARKER_BITS {
+        paint(i, [0, 3, 22].contains(&i));
+    }
+    paint(MARKER_BITS, true);
+    paint(MARKER_BITS + 1, false);
+    assert_eq!(read_marker(&px, w, h, scale), Some(1 | 8 | (1 << 22)));
 }
 
 #[test]
@@ -160,9 +185,9 @@ fn half_drawn_marker_rows_are_not_trusted() {
     };
     let (white, black) = ([255; 4], [0, 0, 0, 255]);
     // Only the first check cell is drawn.
-    assert_eq!(read_marker(&paint(&[(MARKER_BITS, white)]), w, h), None);
+    assert_eq!(read_marker(&paint(&[(MARKER_BITS, white)]), w, h, 1), None);
     // Both check cells are drawn, but the bit cells are not.
-    assert_eq!(read_marker(&paint(&[(MARKER_BITS, white), (MARKER_BITS + 1, black)]), w, h), None);
+    assert_eq!(read_marker(&paint(&[(MARKER_BITS, white), (MARKER_BITS + 1, black)]), w, h, 1), None);
 }
 
 #[test]

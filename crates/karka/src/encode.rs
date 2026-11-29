@@ -16,18 +16,29 @@ pub fn default_h264_encoder() -> &'static str {
     "h264_nvenc"
 }
 
+/// The ffmpeg filter that resizes frames to `size` (Lanczos, the sharpest for shrinking).
+fn scale_filter(size: Option<(u32, u32)>) -> Option<String> {
+    size.map(|(w, h)| format!("scale={w}:{h}:flags=lanczos"))
+}
+
 pub struct Encoder {
     child: Child,
     stdin: ChildStdin,
 }
 
 impl Encoder {
-    /// Start `ffmpeg -f rawvideo -pix_fmt bgra ... -c:v <encoder> <out>`.
-    pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str) -> Result<Self, String> {
-        let mut child = Command::new("ffmpeg")
+    /// Start `ffmpeg -f rawvideo -pix_fmt bgra ... -c:v <encoder> <out>`. The frames are `width` x
+    /// `height`; with `scale_to` the video is that size instead (ffmpeg resizes each frame).
+    pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>) -> Result<Self, String> {
+        let mut command = Command::new("ffmpeg");
+        command
             .args(["-y", "-hide_banner", "-loglevel", "error"])
             .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{width}x{height}")])
-            .args(["-r", &fps.to_string(), "-i", "-"])
+            .args(["-r", &fps.to_string(), "-i", "-"]);
+        if let Some(filter) = scale_filter(scale_to) {
+            command.args(["-vf", &filter]);
+        }
+        let mut child = command
             .args(["-c:v", encoder, "-b:v", "8M", "-pix_fmt", "yuv420p"])
             .arg(out)
             .stdin(Stdio::piped())
@@ -62,7 +73,7 @@ mod tests {
     fn encodes_frames_to_a_file() {
         let path = out("ok.mp4");
         // mpeg4 is built into every FFmpeg, so this runs without a hardware encoder.
-        let mut video = Encoder::spawn(&path, 16, 16, 30, "mpeg4").unwrap();
+        let mut video = Encoder::spawn(&path, 16, 16, 30, "mpeg4", None).unwrap();
         for v in 0..3u8 {
             video.write_frame(&[v * 80; 16 * 16 * 4]).unwrap();
         }
@@ -72,14 +83,30 @@ mod tests {
     }
 
     #[test]
+    fn resizes_frames_to_the_video_size() {
+        assert_eq!(scale_filter(None), None);
+        assert_eq!(scale_filter(Some((540, 960))).as_deref(), Some("scale=540:960:flags=lanczos"));
+        let path = out("scaled.mp4");
+        // 32x32 frames in, a 16x16 video out.
+        let mut video = Encoder::spawn(&path, 32, 32, 30, "mpeg4", Some((16, 16))).unwrap();
+        for v in 0..3u8 {
+            video.write_frame(&[v * 80; 32 * 32 * 4]).unwrap();
+        }
+        video.finish().unwrap();
+        let size = Command::new("ffprobe").args(["-v", "error", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(&path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&size.stdout).trim(), "16,16");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn reports_ffmpeg_failures() {
         // ffmpeg rejects the encoder and exits; finish reports its exit status. (The small write
         // may or may not land before it exits, so its result is not checked.)
-        let mut video = Encoder::spawn(&out("bad.mp4"), 16, 16, 30, "no-such-encoder").unwrap();
+        let mut video = Encoder::spawn(&out("bad.mp4"), 16, 16, 30, "no-such-encoder", None).unwrap();
         let _ = video.write_frame(&[0; 16 * 16 * 4]);
         assert!(video.finish().unwrap_err().starts_with("ffmpeg exited with"));
         // ffmpeg may read some input before it gives up, but once it has exited writing fails.
-        let mut video = Encoder::spawn(&out("bad.mp4"), 1024, 1024, 30, "no-such-encoder").unwrap();
+        let mut video = Encoder::spawn(&out("bad.mp4"), 1024, 1024, 30, "no-such-encoder", None).unwrap();
         let frame = vec![0; 1024 * 1024 * 4];
         let error = (0..100).find_map(|_| video.write_frame(&frame).err()).expect("writing never failed");
         assert!(error.starts_with("ffmpeg stopped reading frames"), "{error}");

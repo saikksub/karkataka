@@ -197,7 +197,7 @@ fn with_page<T>(prepared: &crate::project::page::Prepared, run: impl FnOnce(rend
     result
 }
 
-pub fn still(path: &Path, frame: u32, out: Option<&Path>, gpu: bool) -> Result<Value, Failure> {
+pub fn still(path: &Path, frame: u32, out: Option<&Path>, gpu: bool, scale: f64) -> Result<Value, Failure> {
     let prepared = prepare(path, |duration| {
         if u64::from(frame) >= duration {
             return Err(format!("frame must be from 0 to {} (got {frame})", duration - 1));
@@ -206,7 +206,7 @@ pub fn still(path: &Path, frame: u32, out: Option<&Path>, gpu: bool) -> Result<V
     })?;
     let (dir, name) = out_dir(path);
     let out = out.map_or_else(|| dir.join(format!("{name}-{frame}.png")), Path::to_path_buf);
-    Ok(with_page(&prepared, |page| render::still(&page, frame, &out, gpu))?)
+    Ok(with_page(&prepared, |page| render::still(&page, frame, &out, gpu, scale))?)
 }
 
 pub struct RenderArgs<'a> {
@@ -216,6 +216,8 @@ pub struct RenderArgs<'a> {
     /// Picks the worker count for the project's length, and says why.
     pub workers: &'a dyn Fn(u32) -> Result<(u32, String), String>,
     pub gpu: bool,
+    /// The video's size as a multiple of the project's.
+    pub scale: f64,
 }
 
 pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
@@ -223,7 +225,7 @@ pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let (dir, name) = out_dir(path);
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
     let (workers, why) = (args.workers)(prepared.duration as u32)?;
-    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, workers, workers_why: why, gpu: args.gpu }))?)
+    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, workers, workers_why: why, gpu: args.gpu, scale: args.scale }))?)
 }
 
 #[cfg(test)]

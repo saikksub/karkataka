@@ -36,7 +36,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     let png_path = out.join("frame0.png");
     let mp4_path = out.join("smoke.mp4");
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
-    let mut video = crate::encode::Encoder::spawn(&mp4_path, WIDTH, HEIGHT, FPS, encoder)?;
+    let mut video = crate::encode::Encoder::spawn(&mp4_path, WIDTH, HEIGHT, FPS, encoder, None)?;
 
     let started = std::time::Instant::now();
     let url = crate::engine::data_url(&html);
@@ -47,6 +47,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
         frames: opts.frames,
         workers: opts.workers,
         gpu: opts.gpu,
+        scale: 1,
         report: false,
     };
     crate::engine::render(&job, |n, bgra| {

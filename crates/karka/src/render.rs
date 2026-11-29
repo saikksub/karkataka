@@ -25,6 +25,78 @@ pub struct Options<'a> {
     pub workers: u32,
     pub workers_why: String,
     pub gpu: bool,
+    /// The video's size as a multiple of the page's (see `Scaling`).
+    pub scale: f64,
+}
+
+/// The smallest and largest `--scale`.
+pub const SCALES: std::ops::RangeInclusive<f64> = 0.1..=crate::engine::MAX_SCALE as f64;
+
+/// How a render at some scale is done. The browser paints at a whole device scale factor, so
+/// text and vectors are drawn sharp at the new size (as 2160x3840 from a 1080x1920 page); when the
+/// scale is not whole (0.5, 1.5) that picture is then resized to the size asked for.
+#[derive(Debug, PartialEq)]
+pub struct Scaling {
+    /// Pixels the browser paints per CSS pixel: the scale rounded up.
+    pub device: u32,
+    /// The output size.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Scaling {
+    pub fn new(width: u32, height: u32, scale: f64) -> Result<Scaling, String> {
+        if !SCALES.contains(&scale) {
+            return Err(format!("--scale must be from {} to {} (got {scale})", SCALES.start(), SCALES.end()));
+        }
+        let size = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+        Ok(Scaling { device: scale.ceil() as u32, width: size(width), height: size(height) })
+    }
+
+    /// Size of what the browser paints.
+    pub fn painted(&self, width: u32, height: u32) -> (u32, u32) {
+        (width * self.device, height * self.device)
+    }
+
+    /// Does the painted picture need resizing to the output size?
+    pub fn resizes(&self, width: u32, height: u32) -> bool {
+        self.painted(width, height) != (self.width, self.height)
+    }
+}
+
+/// `bgra` (`from` wide and tall) shrunk to `to` by averaging the pixels each new pixel covers.
+pub fn shrink(bgra: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
+    let (fw, fh, tw, th) = (from.0 as usize, from.1 as usize, to.0 as usize, to.1 as usize);
+    // For each new pixel along one axis: the old pixels it covers and how much of each.
+    let spans = |old: usize, new: usize| -> Vec<Vec<(usize, f64)>> {
+        let step = old as f64 / new as f64;
+        (0..new)
+            .map(|i| {
+                let (a, b) = (i as f64 * step, (i + 1) as f64 * step);
+                (a.floor() as usize..(b.ceil() as usize).min(old)).map(|j| (j, (b.min(j as f64 + 1.0) - a.max(j as f64)) / step)).collect()
+            })
+            .collect()
+    };
+    let (xs, ys) = (spans(fw, tw), spans(fh, th));
+    // Across first, into rows of floats, then down.
+    let mut rows = vec![0f64; fh * tw * 4];
+    for y in 0..fh {
+        for (x, span) in xs.iter().enumerate() {
+            for c in 0..4 {
+                rows[(y * tw + x) * 4 + c] = span.iter().map(|&(j, w)| f64::from(bgra[(y * fw + j) * 4 + c]) * w).sum();
+            }
+        }
+    }
+    let mut out = vec![0u8; tw * th * 4];
+    for (y, span) in ys.iter().enumerate() {
+        for x in 0..tw {
+            for c in 0..4 {
+                let v: f64 = span.iter().map(|&(j, w)| rows[(j * tw + x) * 4 + c] * w).sum();
+                out[(y * tw + x) * 4 + c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 pub fn run(opts: Options) -> Result<Value, String> {
@@ -33,12 +105,18 @@ pub fn run(opts: Options) -> Result<Value, String> {
     if page.width % 2 == 1 || page.height % 2 == 1 {
         return Err(format!("video width and height must be even (got {}x{})", page.width, page.height));
     }
+    let scaling = Scaling::new(page.width, page.height, opts.scale)?;
+    if scaling.width % 2 == 1 || scaling.height % 2 == 1 {
+        return Err(format!("video width and height must be even (--scale {} makes it {}x{})", opts.scale, scaling.width, scaling.height));
+    }
     let loaded = load(page)?;
     create_parent(opts.out)?;
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
-    let mut video = crate::encode::Encoder::spawn(opts.out, page.width, page.height, page.fps, encoder)?;
+    let (painted_w, painted_h) = scaling.painted(page.width, page.height);
+    let resize = scaling.resizes(page.width, page.height).then_some((scaling.width, scaling.height));
+    let mut video = crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize)?;
     let started = std::time::Instant::now();
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu, report: true };
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu, scale: scaling.device, report: true };
     let report = crate::engine::render(&job, |n, bgra| {
         video.write_frame(bgra)?;
         if opts.progress {
@@ -52,8 +130,9 @@ pub fn run(opts: Options) -> Result<Value, String> {
     crate::audio::add_audio(opts.out, &clips)?;
     Ok(json!({
         "frames": page.frames,
-        "width": page.width,
-        "height": page.height,
+        "width": scaling.width,
+        "height": scaling.height,
+        "scale": opts.scale,
         "fps": page.fps,
         "audio_clips": clips.len(),
         "mp4": opts.out,
@@ -66,13 +145,17 @@ pub fn run(opts: Options) -> Result<Value, String> {
 }
 
 /// `karka still`: frame `frame` of the page as a PNG.
-pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool) -> Result<Value, String> {
+pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool, scale: f64) -> Result<Value, String> {
+    let scaling = Scaling::new(page.width, page.height, scale)?;
     let loaded = load(page)?;
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu, report: false };
-    let pixels = crate::engine::render_frame(&job, frame)?;
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu, scale: scaling.device, report: false };
+    let mut pixels = crate::engine::render_frame(&job, frame)?;
+    if scaling.resizes(page.width, page.height) {
+        pixels = shrink(&pixels, scaling.painted(page.width, page.height), (scaling.width, scaling.height));
+    }
     create_parent(out)?;
-    write_png(out, page.width, page.height, &pixels)?;
-    Ok(json!({ "png": out, "frame": frame, "width": page.width, "height": page.height }))
+    write_png(out, scaling.width, scaling.height, &pixels)?;
+    Ok(json!({ "png": out, "frame": frame, "width": scaling.width, "height": scaling.height }))
 }
 
 fn create_parent(out: &Path) -> Result<(), String> {
@@ -221,4 +304,34 @@ fn injects_props_as_config() {
     );
     assert!(with_config("", &page("{")).unwrap_err().contains("not valid JSON"));
     assert!(with_config("", &page("[1]")).unwrap_err().contains("JSON object"));
+}
+
+#[test]
+fn scaling_paints_at_a_whole_factor_and_resizes_the_rest() {
+    let s = |scale| Scaling::new(1080, 1920, scale).unwrap();
+    assert_eq!(s(1.0), Scaling { device: 1, width: 1080, height: 1920 });
+    assert_eq!(s(2.0), Scaling { device: 2, width: 2160, height: 3840 });
+    // A half-size preview is painted at 1x and shrunk; 1.5x is painted at 2x and shrunk.
+    assert_eq!(s(0.5), Scaling { device: 1, width: 540, height: 960 });
+    assert_eq!(s(1.5), Scaling { device: 2, width: 1620, height: 2880 });
+    assert!(!s(2.0).resizes(1080, 1920) && s(0.5).resizes(1080, 1920) && s(1.5).resizes(1080, 1920));
+    assert_eq!(s(2.0).painted(1080, 1920), (2160, 3840));
+    assert!(Scaling::new(1080, 1920, 0.0).unwrap_err().contains("from 0.1 to 4"));
+    assert!(Scaling::new(1080, 1920, 4.5).is_err());
+    assert!(Scaling::new(1080, 1920, f64::NAN).is_err());
+}
+
+#[test]
+fn shrinking_averages_the_pixels_each_new_pixel_covers() {
+    // 4x2: black, white, black, white on both rows. Half the width: every pixel is grey.
+    let px = |v: u8| [v, v, v, 255];
+    let src: Vec<u8> = (0..2).flat_map(|_| [0u8, 255, 0, 255].into_iter().flat_map(px)).collect();
+    let half = shrink(&src, (4, 2), (2, 1));
+    assert_eq!(half, [128, 128, 128, 255, 128, 128, 128, 255]);
+    // Same size in, same pixels out.
+    assert_eq!(shrink(&src, (4, 2), (4, 2)), src);
+    // A third of the size: each new pixel averages 1.5 old ones, weighted by how much it covers.
+    let line: Vec<u8> = [0u8, 0, 90, 90, 180, 180].into_iter().flat_map(px).collect();
+    let thirds = shrink(&line, (6, 1), (4, 1));
+    assert_eq!(thirds.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [0, 60, 120, 180]);
 }

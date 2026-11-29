@@ -225,6 +225,12 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - `--workers N`: the number of processes in `multi` mode;
 - `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU.
 
+`still` and `render` take `--scale <n>` (0.1 to 4, default 1): the size of the picture as a multiple of the project's. The scenes still lay out at the project's width and height, so nothing moves:
+- `--scale 2` makes 2160x3840 from a 1080x1920 project (4K for 1080p). It is drawn sharp at the new size, text and vectors included (the page is zoomed, as a browser zoom is), not stretched. Code that draws its own pixels, such as a canvas or WebGL, can read `devicePixelRatio` (the scale) to match.
+- `--scale 0.5` makes a half-size preview, 540x960. A scale that is not a whole number is drawn at the next whole one and shrunk (Lanczos in FFmpeg for video).
+- A video's width and height must be even: `--scale 0.425` of 360x640 is refused for that reason.
+- Bigger pictures cost time and memory: a frame at `--scale 4` of 1080x1920 is 130 MB.
+
 **Plain web pages.** `still` and `render` also take an `.html` page instead of a project, with `--frames`, `--props <json>`, `--width`, `--height` and `--fps`. karka adds `window.__karka = {props, frames, fps, width, height}` to the page. The page must define `window.__setFrame(n)`, which draws frame `n` and returns a promise if it has to wait.
 
 ## Studio
