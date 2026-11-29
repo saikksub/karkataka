@@ -163,7 +163,8 @@ window.__karkaReport = () => {
   return JSON.stringify({ audio: [...clips.values()] });
 };
 
-/** For 9:16 (1080x1920) phone video: the Instagram Reels safe zone. Everything the viewer must read goes inside; only full-bleed backgrounds go outside. */
+/** For 9:16 phone video: the Instagram Reels safe zone (top 250, right 200, bottom 440, left 96 on 1080x1920, scaled to the frame's width). Everything the viewer must read goes inside; only full-bleed backgrounds go outside. */
 export function SafeArea(props: { children: JSX.Element }) {
-  return <div style={{ position: "absolute", top: "250px", right: "200px", bottom: "440px", left: "96px" }}>{props.children}</div>;
+  const k = config.width / 1080;
+  return <div style={{ position: "absolute", top: `${250 * k}px`, right: `${200 * k}px`, bottom: `${440 * k}px`, left: `${96 * k}px` }}>{props.children}</div>;
 }

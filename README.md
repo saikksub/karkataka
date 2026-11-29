@@ -184,7 +184,7 @@ export default function Title(props: { title: string }) {
 | `<Audio src start trim volume>` | Plays a sound from frame `start` until the clip or Sequence ends. `trim={[a, b]}` plays source frames `a` to `b`. A relative `src` is a file in the project folder. |
 | `waitFor(promise)` | Makes the current frame wait for an image, font or data before it is captured. |
 | `config` | `fps`, `width`, `height` and `frames` of the video. |
-| `<SafeArea>` | For 9:16 phone video: the Instagram Reels safe zone. Put what the viewer must read inside it. |
+| `<SafeArea>` | For 9:16 phone video: the Instagram Reels safe zone (top 250, right 200, bottom 440, left 96 on 1080x1920, scaled to the frame width). Put what the viewer must read inside it; only full-bleed backgrounds go outside. |
 
 ## The karka command
 

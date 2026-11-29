@@ -1,7 +1,7 @@
-import { createComponent as e, insert as t, memo as n, template as r } from "solid-js/web";
-import { Show as i, createContext as a, createSignal as o, useContext as s } from "solid-js";
+import { createComponent as e, insert as t, memo as n, setStyleProperty as r, template as i } from "solid-js/web";
+import { Show as a, createContext as o, createSignal as s, useContext as c } from "solid-js";
 // ../runtime/src/math.ts
-function c(e, t, n, { easing: r = (e) => e, clamp: i = !0 } = {}) {
+function l(e, t, n, { easing: r = (e) => e, clamp: i = !0 } = {}) {
 	if (t.length < 2 || t.length !== n.length) throw Error("interpolate: inputRange and outputRange need the same length, at least 2");
 	for (let e = 1; e < t.length; e++) if (!(t[e] > t[e - 1])) throw Error("interpolate: inputRange must increase");
 	let a = 0;
@@ -9,7 +9,7 @@ function c(e, t, n, { easing: r = (e) => e, clamp: i = !0 } = {}) {
 	let o = (e - t[a]) / (t[a + 1] - t[a]);
 	return i && (o = Math.min(1, Math.max(0, o))), n[a] + (n[a + 1] - n[a]) * r(o);
 }
-function l({ frame: e, fps: t = 30, from: n = 0, to: r = 1, stiffness: i = 100, damping: a = 10, mass: o = 1 }) {
+function u({ frame: e, fps: t = 30, from: n = 0, to: r = 1, stiffness: i = 100, damping: a = 10, mass: o = 1 }) {
 	if (e <= 0) return n;
 	let s = e / t, c = Math.sqrt(i / o), l = a / (2 * Math.sqrt(i * o)), u;
 	if (l < 1) {
@@ -23,66 +23,66 @@ function l({ frame: e, fps: t = 30, from: n = 0, to: r = 1, stiffness: i = 100, 
 	return n + (r - n) * (1 + u);
 }
 // ../runtime/src/index.tsx
-var u = /*#__PURE__*/ r("<div style=position:absolute;top:250px;right:200px;bottom:440px;left:96px>");
-function d() {
+var d = /*#__PURE__*/ i("<div style=position:absolute>");
+function f() {
 	try {
 		return JSON.parse(new URLSearchParams(location.search).get("karka") ?? "{}");
 	} catch {
 		return {};
 	}
 }
-var f = window.__karka ?? {
+var p = window.__karka ?? {
 	props: {},
 	frames: 300,
 	fps: 30,
 	width: 1920,
 	height: 1080,
-	...d()
+	...f()
 };
-function p(e, t) {
+function m(e, t) {
 	return window.__karkaScene = {
 		defaults: e,
 		schema: t
 	}, {
 		...e,
-		...f.props
+		...p.props
 	};
 }
-var [m, h] = o(0), g = [], _ = !1;
-function v(e) {
-	g.push(e.catch((e) => console.error("karka: a frame waited for something that failed:", e)));
+var [h, g] = s(0), _ = [], v = !1;
+function y(e) {
+	_.push(e.catch((e) => console.error("karka: a frame waited for something that failed:", e)));
 }
-function y() {
-	return _;
+function b() {
+	return v;
 }
 window.__setFrame = (e) => {
-	if (h(e), g.length === 0) return;
-	let t = g;
-	return g = [], Promise.all(t).then(() => void 0);
+	if (g(e), _.length === 0) return;
+	let t = _;
+	return _ = [], Promise.all(t).then(() => void 0);
 };
-var b = a({
+var x = o({
 	start: 0,
 	end: Infinity
 });
-function x() {
-	let { start: e } = s(b);
-	return () => m() - e;
-}
 function S() {
-	let { start: e, end: t } = s(b);
-	return (Number.isFinite(t) ? t : f.frames) - e;
+	let { start: e } = c(x);
+	return () => h() - e;
 }
-function C(t) {
-	let r = s(b), a = r.start + t.from, o = Math.min(r.end, a + (t.duration ?? Infinity));
-	return e(b.Provider, {
+function C() {
+	let { start: e, end: t } = c(x);
+	return (Number.isFinite(t) ? t : p.frames) - e;
+}
+function w(t) {
+	let r = c(x), i = r.start + t.from, o = Math.min(r.end, i + (t.duration ?? Infinity));
+	return e(x.Provider, {
 		value: {
-			start: a,
+			start: i,
 			end: o
 		},
 		get children() {
-			return e(i, {
+			return e(a, {
 				get when() {
-					return n(() => m() >= a)() && m() < o;
+					return n(() => h() >= i)() && h() < o;
 				},
 				get children() {
 					return t.children;
@@ -91,30 +91,31 @@ function C(t) {
 		}
 	});
 }
-var w = a(""), T = /* @__PURE__ */ new Map();
-function E(e) {
-	let t = s(b), n = s(w), r = n && !e.src.startsWith("/") && !e.src.includes("://") ? n + e.src : e.src, i = t.start + (e.start ?? 0), [a = 0, o] = e.trim ?? [], c = Math.min(t.end, o === void 0 ? Infinity : i + o - a), l = {
+var T = o(""), E = /* @__PURE__ */ new Map();
+function D(e) {
+	let t = c(x), n = c(T), r = n && !e.src.startsWith("/") && !e.src.includes("://") ? n + e.src : e.src, i = t.start + (e.start ?? 0), [a = 0, o] = e.trim ?? [], s = Math.min(t.end, o === void 0 ? Infinity : i + o - a), l = {
 		src: r,
 		from: i,
-		to: Number.isFinite(c) ? c : null,
+		to: Number.isFinite(s) ? s : null,
 		skip: a,
 		volume: e.volume ?? 1
 	};
-	return T.set(JSON.stringify(l), l), null;
+	return E.set(JSON.stringify(l), l), null;
 }
 window.__karkaReport = () => {
-	_ = !0;
+	v = !0;
 	try {
-		for (let e = 0; e < f.frames; e++) h(e);
+		for (let e = 0; e < p.frames; e++) g(e);
 	} finally {
-		_ = !1, g = [];
+		v = !1, _ = [];
 	}
-	return h(0), JSON.stringify({ audio: [...T.values()] });
+	return g(0), JSON.stringify({ audio: [...E.values()] });
 };
-function D(e) {
+function O(e) {
+	let n = p.width / 1080;
 	return (() => {
-		var n = u();
-		return t(n, () => e.children), n;
+		var i = d();
+		return r(i, "top", `${250 * n}px`), r(i, "right", `${200 * n}px`), r(i, "bottom", `${440 * n}px`), r(i, "left", `${96 * n}px`), t(i, () => e.children), i;
 	})();
 }
-export { w as AssetBase, E as Audio, D as SafeArea, C as Sequence, f as config, p as getProps, c as interpolate, y as isReporting, l as spring, S as useDuration, x as useFrame, v as waitFor };
+export { T as AssetBase, D as Audio, O as SafeArea, w as Sequence, p as config, m as getProps, l as interpolate, b as isReporting, u as spring, C as useDuration, S as useFrame, y as waitFor };
