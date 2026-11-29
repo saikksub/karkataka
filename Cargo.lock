@@ -647,6 +647,7 @@ dependencies = [
  "cef",
  "clap",
  "png",
+ "regex",
  "semver",
  "serde_json",
 ]

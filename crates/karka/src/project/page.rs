@@ -3,6 +3,7 @@
 //! no Node.
 
 use super::media::{FrameRange, extract_frames, probe};
+use super::packages::{self, Packages};
 use super::model::{duration_of, int, validate};
 use crate::engine::file_url;
 use serde_json::{Map, Value, json};
@@ -134,15 +135,26 @@ fn script_json(value: &Value) -> String {
     value.to_string().replace('<', "\\u003c")
 }
 
+/// The scene files the project uses: the page compiles them and what they import, nothing else.
+fn scene_files(project: Option<&Value>) -> Vec<String> {
+    project
+        .map(|p| super::model::clips(p).filter(|(_, c)| c["type"] == "component").filter_map(|(_, c)| Some(c["module"].as_str()?.strip_prefix("@project/")?.to_string())).collect())
+        .unwrap_or_default()
+}
+
+/// The npm packages the project's scenes import, found in the project folder's `node_modules`
+/// (see `packages`).
+pub fn packages(dir: &Path, project: Option<&Value>, sources: &Map<String, Value>) -> Result<Packages, String> {
+    packages::bundle(dir, sources, &scene_files(project))
+}
+
 /// The page: `project` (annotated; `None` when the Studio sends it later), the scene `sources`,
-/// and `base`, the URL of the project folder.
-pub fn html(project: Option<&Value>, sources: &Map<String, Value>, base: &str) -> String {
-    let modules: Map<String, Value> = MODULES.iter().map(|(name, code)| (name.to_string(), json!(code))).collect();
-    // The scene files the project uses: the page compiles them and what they import, nothing else.
-    let entries: Vec<&str> = project
-        .map(|p| super::model::clips(p).filter(|(_, c)| c["type"] == "component").filter_map(|(_, c)| c["module"].as_str()?.strip_prefix("@project/")).collect())
-        .unwrap_or_default();
-    let boot = json!({ "sources": sources, "entries": entries, "modules": modules, "main": "@karkataka/player", "base": base });
+/// the npm `packages` they use, and `base`, the URL of the project folder.
+pub fn html(project: Option<&Value>, sources: &Map<String, Value>, packages: &Packages, base: &str) -> String {
+    let mut modules: Map<String, Value> = MODULES.iter().map(|(name, code)| (name.to_string(), json!(code))).collect();
+    modules.extend(packages.modules.iter().map(|(key, code)| (key.clone(), json!(code))));
+    let entries = scene_files(project);
+    let boot = json!({ "sources": sources, "entries": entries, "modules": modules, "aliases": packages.aliases, "main": "@karkataka/player", "base": base });
     let project = project.map(|p| format!("window.__karkaProject = {};", script_json(p))).unwrap_or_default();
     format!(
         r#"<!doctype html>
@@ -188,6 +200,19 @@ pub fn prepare(path: &Path, range: impl FnOnce(u64) -> Result<(u64, u64), String
     crate::files::create_dir(&build)?;
     let page = build.join(format!("page-{}.html", std::process::id()));
     let base = format!("{}/", file_url(&dir));
-    crate::files::write(&page, html(Some(&annotated), &sources(&dir)?, &base).as_bytes())?;
+    let sources = sources(&dir)?;
+    let packages = packages(&dir, Some(&annotated), &sources)?;
+    crate::files::write(&page, html(Some(&annotated), &sources, &packages, &base).as_bytes())?;
     Ok(Prepared { page, project: annotated, duration })
+}
+
+#[test]
+fn the_page_carries_the_npm_packages_the_scenes_use() {
+    let mut packages = Packages::default();
+    packages.modules.insert("@npm/x@1.0.0/i.js".into(), "export default 1;".into());
+    packages.aliases.insert("x".into(), "@npm/x@1.0.0/i.js".into());
+    let page = html(None, &Map::new(), &packages, "file:///p/");
+    assert!(page.contains(r#""aliases":{"x":"@npm/x@1.0.0/i.js"}"#), "what a scene imports, and the module it is");
+    assert!(page.contains(r#""@npm/x@1.0.0/i.js":"export default 1;""#), "the module itself, next to the built-in ones");
+    assert!(page.contains(r#""solid-js":"#), "built-in modules stay");
 }

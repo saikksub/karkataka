@@ -47,6 +47,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
         frames: opts.frames,
         workers: opts.workers,
         gpu: opts.gpu,
+        report: false,
     };
     crate::engine::render(&job, |n, bgra| {
         check_frame(n, bgra)?;

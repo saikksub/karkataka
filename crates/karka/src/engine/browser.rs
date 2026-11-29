@@ -15,6 +15,14 @@ use std::time::{Duration, Instant};
 
 /// Fail when no frame completes for this long (page never draws it, or Chromium never paints).
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the page may take to make its report before frame 0. It shows every frame once to list
+/// its audio, so the time grows with the length of the video and the weight of the scene: a
+/// 10 minute video of a light scene takes about 10 seconds. `KARKA_REPORT_TIMEOUT_SECS` changes it.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(600);
+
+fn report_timeout() -> Duration {
+    std::env::var("KARKA_REPORT_TIMEOUT_SECS").ok().and_then(|s| s.parse().ok()).map_or(REPORT_TIMEOUT, Duration::from_secs)
+}
 /// If a begin frame brings no paint at all, send another after this long. Only affects speed,
 /// never which frame is accepted: that is decided by the marker.
 const RETRY_AFTER_MS: i64 = 100;
@@ -104,6 +112,10 @@ struct State {
     /// begin frame; without this each stale paint posts its own redraw and they multiply.
     redraw_pending: bool,
     last_progress: Instant,
+    /// Ask the page for its report once it has loaded (see `page::REPORT_SCRIPT`).
+    report_wanted: bool,
+    /// The page is making its report: it can take longer than a frame.
+    reporting: bool,
     tx: Option<SyncSender<Frame>>,
     error: Option<String>,
     report: Option<String>,
@@ -123,6 +135,8 @@ fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Opti
         painted_at: 0,
         redraw_pending: false,
         last_progress: Instant::now(),
+        report_wanted: job.report,
+        reporting: false,
         tx: Some(tx),
         error: None,
         report: None,
@@ -282,15 +296,20 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            let (stalled, finished, n) = {
+            let (stalled, finished, n, reporting) = {
                 let s = self.state.borrow();
-                (s.last_progress.elapsed() > STALL_TIMEOUT, s.error.is_some() || s.n >= s.frames, s.n)
+                let limit = if s.reporting { report_timeout() } else { STALL_TIMEOUT };
+                (s.last_progress.elapsed() > limit, s.error.is_some() || s.n >= s.frames, s.n, s.reporting)
             };
             if finished {
                 return;
             }
             if stalled {
-                let error = format!("frame {n}: no paint showing it within {STALL_TIMEOUT:?} (does the page define __setFrame?)");
+                let error = if reporting {
+                    format!("the page took more than {:?} to list its audio over every frame (a scene that is slow to build each frame makes this long; set KARKA_REPORT_TIMEOUT_SECS to wait longer, or skip work while runtime isReporting() is true)", report_timeout())
+                } else {
+                    format!("frame {n}: no paint showing it within {STALL_TIMEOUT:?} (does the page define __setFrame?)")
+                };
                 fail(&self.state, &self.browser, error);
             } else {
                 watchdog(self.state.clone(), self.browser.clone());
@@ -420,7 +439,9 @@ wrap_load_handler! {
             if start {
                 self.state.borrow_mut().last_progress = Instant::now();
                 run_script(browser, &page::marker_script(self.height));
-                run_script(browser, page::REPORT_SCRIPT);
+                if self.state.borrow().report_wanted {
+                    run_script(browser, page::REPORT_SCRIPT);
+                }
                 let first = self.state.borrow().n;
                 set_frame(&self.state, browser, first);
             }
@@ -454,8 +475,17 @@ wrap_display_handler! {
             _line: c_int,
         ) -> c_int {
             let message = message.map(CefString::to_string).unwrap_or_default();
+            if message.starts_with(page::REPORTING_PREFIX) {
+                let mut state = self.state.borrow_mut();
+                state.reporting = true;
+                state.last_progress = Instant::now();
+                return 1;
+            }
             if let Some(report) = message.strip_prefix(page::REPORT_PREFIX) {
-                self.state.borrow_mut().report = Some(report.to_string());
+                let mut state = self.state.borrow_mut();
+                state.report = Some(report.to_string());
+                state.reporting = false;
+                state.last_progress = Instant::now();
                 return 1;
             }
             match (message.strip_prefix(page::ERROR_PREFIX), browser) {

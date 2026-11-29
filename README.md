@@ -133,8 +133,8 @@ A project folder holds `project.json`; its paths are relative to that folder. Ti
 }
 ```
 
-- **Size and frame rate:** `width` and `height` are even, and the width is at least 72 px; `fps` is 1 to 240. Any aspect ratio works.
-- **Length:** `duration` in frames. Leave it out to end where the last clip ends. At most 65536 frames per render.
+- **Size and frame rate:** `width` and `height` are even, and the width is at least 104 px; `fps` is 1 to 240. Any aspect ratio works.
+- **Length:** `duration` in frames. Leave it out to end where the last clip ends. At most 16,777,216 frames per render (6 days at 30 fps).
 - **Tracks:** track 0 is the bottom layer, and later tracks draw over it. Clips on one track must not overlap: put overlapping clips on another track. `hidden` hides a track's pictures, and `muted` silences its sound.
 
 **Clips.** Every clip has an `id` (unique; made for you when you leave it out), a `type`, `start` (first frame) and `duration` (frames). Pictures also take:
@@ -170,11 +170,15 @@ export default function Title(props: { title: string }) {
 }
 ```
 
-- **Imports:** a scene can import `solid-js`, `solid-js/web`, `solid-js/store`, `@karkataka/runtime`, and files in the project:
+- **Imports:** a scene can import `solid-js`, `solid-js/web`, `solid-js/store`, `@karkataka/runtime`, npm packages, and files in the project:
   - other `.ts`/`.tsx`/`.js`/`.json` files are compiled with it;
-  - any other file imports as its URL (`import logo from "../media/logo.png"`).
-
-  Other npm packages are not available: karka compiles scenes itself, without a bundler.
+  - any other file imports as its URL (`import logo from "../media/logo.png"`);
+  - npm packages: see below.
+- **npm packages:** run `npm install three` (or `pnpm add`, or `yarn add`) in the project folder, then `import * as THREE from "three"` in a scene. Nothing else to set up, and karka itself still needs no Node:
+  - karka finds the package in the project's `node_modules` the way Node does (the nearest `node_modules` going up, the package's `exports`, `module` or `main`), reads its ES modules and everything they import, and puts them in the page. Subpaths work too (`three/addons/controls/OrbitControls.js`).
+  - Only packages that ship **ES modules** work. A package that is CommonJS only is refused with a message saying so; look for an ESM build.
+  - Only packages the scenes use are read, and a package is one module however many files import it (so its state is shared, as in Node). Packages for Node (`fs`, `path`, ...) do not run in a page.
+  - In the Studio, restart `karka studio` after installing a package.
 - **Only what is used is compiled:** the scene files on the timeline and what they import. Other code in the folder (tests, tool configs) is left alone.
 - **Errors:** a scene that does not compile, or that throws, stops `still` and `render` at once, with the compiler's message, file and line.
 - **The same picture every time:** draw only from the frame and the props. No `Date.now()`, `Math.random()` or timers.
@@ -359,12 +363,12 @@ For `still` and `render`, karka first checks the project, and cuts each video cl
 
 In the browser, the page compiles the scenes used by the project with Babel and points an import map at the compiled modules. Then the engine:
 
-1. Loads the page in an offscreen Chromium (CEF) browser, at the project's size, and waits for the scenes to compile. A compile error stops the render with the compiler's message.
+1. Loads the page in an offscreen Chromium (CEF) browser, at the project's size, and waits for the scenes to compile. A compile error stops the render with the compiler's message. The page already holds the npm packages the scenes import (see Scenes).
 2. For each frame, calls `window.__setFrame(n)` in the page, and waits if that returns a promise.
 3. Asks Chromium to paint, and takes the pixels Chromium hands back (`OnPaint`). No screenshots, no PNG per frame.
 4. Chromium sometimes paints an older frame. So the engine draws the frame number into a hidden extra pixel row, and only accepts a paint whose row shows the frame it asked for.
 5. Pipes the pixels into FFmpeg, which encodes on the hardware encoder.
-6. Before frame 0, the page lists its audio clips: video and audio clips, and `<Audio>` in scenes. After the frames, a second FFmpeg run trims, delays and mixes them and adds them to the file. The video stream is copied, not encoded again.
+6. Before frame 0, the page lists its audio clips: video and audio clips, and `<Audio>` in scenes. To find them it shows every frame once, which takes a while on a long video: the engine allows 10 minutes for it (`KARKA_REPORT_TIMEOUT_SECS` changes that), `still` skips it, and a scene can skip slow work meanwhile (`isReporting()` from `@karkataka/runtime`: draw nothing heavy, such as WebGL, while it is true). After the frames, a second FFmpeg run trims, delays and mixes them and adds them to the file. The video stream is copied, not encoded again.
 
 The player draws a video clip's frame as the matching JPEG, and waits until it has decoded. Every frame is therefore exact, and any format FFmpeg reads works, even ones Chromium cannot play.
 
@@ -440,7 +444,7 @@ next-action-item.md      What we are doing next, and what is blocked
 - [ ] Install without building: a prebuilt `karka.app` with CEF inside, then Homebrew
 - [ ] Keyframes: values that change over a clip (position, scale, volume) beyond fades
 - [ ] Transitions between clips, speed changes, trimming by dragging clip edges in the Studio
-- [ ] npm packages in scenes (karka compiles scenes without a bundler today)
+- [x] npm packages in scenes (ES modules from the project's `node_modules`, no bundler)
 - [ ] GPU texture path (`OnAcceleratedPaint`), so frames skip the CPU copy
 
 **Known limits:**

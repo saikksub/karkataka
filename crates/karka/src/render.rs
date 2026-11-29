@@ -38,7 +38,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
     let mut video = crate::encode::Encoder::spawn(opts.out, page.width, page.height, page.fps, encoder)?;
     let started = std::time::Instant::now();
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu };
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu, report: true };
     let report = crate::engine::render(&job, |n, bgra| {
         video.write_frame(bgra)?;
         if opts.progress {
@@ -68,7 +68,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
 /// `karka still`: frame `frame` of the page as a PNG.
 pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool) -> Result<Value, String> {
     let loaded = load(page)?;
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu };
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu, report: false };
     let pixels = crate::engine::render_frame(&job, frame)?;
     create_parent(out)?;
     write_png(out, page.width, page.height, &pixels)?;

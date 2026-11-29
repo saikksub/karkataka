@@ -12,7 +12,7 @@
 
 use super::Failure;
 use super::project::{self as commands, load, problems, save};
-use crate::project::page::{Media, annotate, code_files, html, locate, sources};
+use crate::project::page::{Media, annotate, code_files, html, locate, packages, sources};
 use crate::project::{Problem, clip_fields, project_fields, validate};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -181,7 +181,9 @@ impl Studio {
         let (file, project) = load(&self.file)?;
         let url = |path: &Path| self.url(path);
         let annotated = annotate(&file, &project, &Media { url: &url, frames: None })?;
-        Ok(html(Some(&annotated), &sources(&self.dir)?, "/files/"))
+        let sources = sources(&self.dir)?;
+        let packages = packages(&self.dir, Some(&annotated), &sources)?;
+        Ok(html(Some(&annotated), &sources, &packages, "/files/"))
     }
 
     fn state(&self) -> Result<Value, Failure> {

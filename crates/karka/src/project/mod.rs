@@ -3,6 +3,7 @@
 pub mod media;
 pub mod model;
 pub mod ops;
+pub mod packages;
 pub mod page;
 
 pub use model::*;

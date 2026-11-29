@@ -147,7 +147,8 @@ pub(crate) fn run_worker() -> i32 {
     let mut out = BufWriter::new(std::io::stdout());
     let result = match (parsed, fields.as_slice()) {
         (Ok(_), &[width, height, frames, first, step, gpu]) => {
-            let job = Job { url: &url, width, height, frames, workers: 1, gpu: gpu == 1 };
+            // Every worker's page would make the same report: only the first worker asks for it.
+            let job = Job { url: &url, width, height, frames, workers: 1, gpu: gpu == 1, report: first == 0 };
             browser::render_in_process(&job, first, step, |n, pixels| {
                 out.write_all(&n.to_le_bytes())
                     .and_then(|()| out.write_all(pixels))
@@ -177,7 +178,7 @@ mod tests {
     }
 
     fn job(url: &str) -> Job<'_> {
-        Job { url, width: 2, height: 1, frames: 1, workers: 2, gpu: true }
+        Job { url, width: 2, height: 1, frames: 1, workers: 2, gpu: true, report: true }
     }
 
     #[test]

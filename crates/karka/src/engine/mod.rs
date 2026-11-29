@@ -12,10 +12,10 @@ mod worker;
 
 pub use page::{data_url, file_url};
 
-/// The marker row holds 16 bits of frame number (see `page`).
-const MAX_FRAMES: u32 = 1 << 16;
-/// The marker row is 18 cells of 4 px.
-const MIN_WIDTH: u32 = 72;
+/// The marker row holds 24 bits of frame number (see `page`): 6 days at 30 fps.
+const MAX_FRAMES: u32 = 1 << page::MARKER_BITS;
+/// The marker row is 26 cells of 4 px.
+const MIN_WIDTH: u32 = page::MARKER_WIDTH as u32;
 
 /// What to render.
 #[derive(Clone, Copy)]
@@ -31,6 +31,9 @@ pub struct Job<'a> {
     pub workers: u32,
     /// GPU raster and compositing. `false` uses Chromium's CPU (software) compositing.
     pub gpu: bool,
+    /// Ask the page for its report (its audio clips) before frame 0. That makes the page show
+    /// every frame once, so a still, which has no use for audio, leaves it out.
+    pub report: bool,
 }
 
 /// Run this first in `main`, before parsing arguments. CEF relaunches the executable for its
@@ -68,7 +71,7 @@ pub fn render_frame(job: &Job, n: u32) -> Result<Vec<u8>, String> {
     }
     let mut pixels = Vec::new();
     // Frames n..n+1 only: the page draws any frame on its own.
-    browser::render_in_process(&Job { frames: n + 1, ..*job }, n, 1, |_, bgra| {
+    browser::render_in_process(&Job { frames: n + 1, report: false, ..*job }, n, 1, |_, bgra| {
         pixels = bgra.to_vec();
         Ok(())
     })?;
@@ -88,11 +91,11 @@ fn check(job: &Job) -> Result<(), String> {
 
 #[test]
 fn rejects_sizes_and_lengths_it_cannot_render() {
-    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true };
+    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true, report: true };
     assert!(check(&job).is_ok());
-    assert!(check(&Job { width: 71, ..job }).unwrap_err().contains("72 px"));
+    assert!(check(&Job { width: 103, ..job }).unwrap_err().contains("104 px"));
     assert!(check(&Job { height: 0, ..job }).is_err());
-    assert!(check(&Job { frames: MAX_FRAMES + 1, ..job }).unwrap_err().contains("65536"));
+    assert!(check(&Job { frames: MAX_FRAMES + 1, ..job }).unwrap_err().contains("16777216"));
     assert!(render_frame(&Job { width: 10, ..job }, 0).is_err());
     assert!(render_frame(&job, 10).unwrap_err().contains("past the last frame (9)"));
 }

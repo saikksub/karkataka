@@ -9,8 +9,10 @@ export interface Boot {
   sources: Record<string, string>;
   /** The scene files the project uses. Only they and what they import are compiled, so other code in the folder (tests, tool configs) is left alone. */
   entries: string[];
-  /** Built-in modules by import name ("solid-js"), as ES module source text. */
+  /** Built-in modules by import name ("solid-js"), as ES module source text. The npm packages the scenes import are here too, as `@npm/<name>@<version>/<file>`. */
   modules: Record<string, string>;
+  /** npm packages by the name scenes import ("three", "three/addons/controls/OrbitControls.js") and the module (in `modules`) each one is. */
+  aliases?: Record<string, string>;
   /** The module to start ("@karkataka/player"). */
   main: string;
   /** URL of the project folder, ending in "/": where imported assets are found. */
@@ -40,6 +42,9 @@ export function boot(options: Boot): void {
   const imports: Record<string, string> = {};
   try {
     for (const [name, code] of Object.entries(options.modules)) imports[name] = url(code);
+    // One module, however many names it is imported by: a second copy would have its own state.
+    for (const [name, target] of Object.entries(options.aliases ?? {})) imports[name] = imports[target];
+    const packages = new Set(Object.keys(options.aliases ?? {}));
     const files = new Set(Object.keys(options.sources));
     const assets = new Set<string>();
     const queue = [...options.entries];
@@ -47,7 +52,7 @@ export function boot(options: Boot): void {
       if (key(path) in imports) continue;
       if (!files.has(path)) throw new Error(`scene file not found: ${path}`);
       const deps = new Set<string>();
-      imports[key(path)] = url(compile(path, options.sources[path], files, assets, deps));
+      imports[key(path)] = url(compile(path, options.sources[path], files, assets, deps, packages));
       queue.push(...deps);
     }
     for (const path of assets) imports[key(path)] = url(`export default ${JSON.stringify(options.base + path)};`);

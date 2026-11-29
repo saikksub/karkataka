@@ -6,10 +6,12 @@
 //! black/white marker cells with the frame number, set in the same JavaScript task as
 //! `__setFrame(n)`. A paint is accepted only when its marker reads `n`; the row is cropped off.
 
-/// Marker cells in the extra bottom row: 16 bits of frame number, then a white and a black
-/// cell that confirm the row was drawn at all.
-const MARKER_CELL: usize = 4;
-const MARKER_BITS: usize = 16;
+/// Marker cells in the extra bottom row: 24 bits of frame number (16 million frames: days of
+/// video), then a white and a black cell that confirm the row was drawn at all.
+pub(crate) const MARKER_CELL: usize = 4;
+pub(crate) const MARKER_BITS: usize = 24;
+/// The row is `MARKER_BITS + 2` cells wide, so the video must be at least this many px wide.
+pub(crate) const MARKER_WIDTH: usize = (MARKER_BITS + 2) * MARKER_CELL;
 
 /// Creates the marker row and `__karkaFrame(n)`, which applies frame `n` (waiting for it when
 /// `__setFrame` returns a promise) and then sets the marker. `{H}` is the video height. A page that
@@ -18,26 +20,29 @@ const MARKER_SCRIPT: &str = r##"(() => {
   const row = document.createElement("div");
   row.style.cssText = "position:fixed;left:0;top:{H}px;height:1px;display:flex;z-index:2147483647;pointer-events:none";
   const cells = [];
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < {CELLS}; i++) {
     const c = document.createElement("div");
-    c.style.cssText = "width:4px;height:1px;background:" + (i === 17 ? "#000" : "#fff");
+    c.style.cssText = "width:{CELL}px;height:1px;background:" + (i === {CELLS} - 1 ? "#000" : "#fff");
     row.appendChild(c);
     cells.push(c);
   }
   document.documentElement.appendChild(row);
   window.__karkaFrame = (n) =>
     Promise.resolve(window.__karkaReady).then(() => window.__setFrame(n)).then(() => {
-      for (let i = 0; i < 16; i++) cells[i].style.background = (n >> i) & 1 ? "#fff" : "#000";
+      for (let i = 0; i < {BITS}; i++) cells[i].style.background = (n >> i) & 1 ? "#fff" : "#000";
     });
 })();"##;
 
 /// The script to run once the page has loaded, for a video `height` px tall.
 pub(crate) fn marker_script(height: u32) -> String {
-    MARKER_SCRIPT.replace("{H}", &height.to_string())
+    MARKER_SCRIPT.replace("{H}", &height.to_string()).replace("{CELLS}", &(MARKER_BITS + 2).to_string()).replace("{CELL}", &MARKER_CELL.to_string()).replace("{BITS}", &MARKER_BITS.to_string())
 }
 
 /// Console messages starting with this carry the page's report (see `report_script`).
 pub(crate) const REPORT_PREFIX: &str = "__karka_report:";
+/// Logged just before the page makes its report: the page is busy listing its audio over every
+/// frame, which can take a while on a long video, so the engine waits longer (`REPORT_TIMEOUT`).
+pub(crate) const REPORTING_PREFIX: &str = "__karka_reporting:";
 /// A console message starting with this stops the render with the rest as the error (a scene
 /// that does not compile, a module that throws).
 pub(crate) const ERROR_PREFIX: &str = "__karka_error:";
@@ -46,6 +51,7 @@ pub(crate) const ERROR_PREFIX: &str = "__karka_error:";
 /// such as its audio clips) for the engine to pick up. Pages without it log nothing.
 pub(crate) const REPORT_SCRIPT: &str = r#"Promise.resolve(window.__karkaReady).then(() => {
   if (!window.__karkaReport) return;
+  console.log("__karka_reporting:");
   let report;
   try { report = String(window.__karkaReport()); } catch (e) { report = JSON.stringify({ error: String(e) }); }
   console.log("__karka_report:" + report);
@@ -112,7 +118,7 @@ fn data_url_escapes_markup() {
 
 #[test]
 fn reads_marker_row() {
-    let (w, h) = (80, 2);
+    let (w, h) = (MARKER_WIDTH, 2);
     let mut px = vec![0u8; w * (h + 1) * 4];
     let set = |px: &mut Vec<u8>, i: usize, white: bool| {
         let v = if white { 255 } else { 0 };
@@ -133,11 +139,16 @@ fn reads_marker_row() {
     set(&mut px, MARKER_BITS, true);
     set(&mut px, MARKER_BITS + 1, false);
     assert_eq!(read_marker(&px, w, h), Some(0b10010));
+    // A frame number past what 16 bits could hold.
+    for i in 0..MARKER_BITS {
+        set(&mut px, i, [0, 20].contains(&i));
+    }
+    assert_eq!(read_marker(&px, w, h), Some((1 << 20) | 1));
 }
 
 #[test]
 fn half_drawn_marker_rows_are_not_trusted() {
-    let (w, h) = (80, 2);
+    let (w, h) = (MARKER_WIDTH, 2);
     let paint = |cells: &[(usize, [u8; 4])]| {
         let mut px = vec![0u8; w * (h + 1) * 4];
         for &(i, color) in cells {
@@ -157,5 +168,6 @@ fn half_drawn_marker_rows_are_not_trusted() {
 #[test]
 fn scripts_carry_height_and_frame() {
     assert!(marker_script(1920).contains("top:1920px"));
+    assert!(marker_script(10).contains("i < 26") && marker_script(10).contains("i < 24"), "bit and check cells");
     assert_eq!(frame_script(42), "window.__karkaFrame(42)");
 }

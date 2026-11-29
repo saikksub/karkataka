@@ -14,6 +14,17 @@ test("imports resolve to packages, project code files and assets", () => {
   expect(() => resolve("/abs.ts", "scenes/Intro.tsx", files)).toThrow(CompileError);
 });
 
+test("npm packages the page has resolve like built-in ones and keep their name", () => {
+  const packages = new Set(["three", "three/addons/controls/OrbitControls.js", "@scope/pkg"]);
+  expect(resolve("three", "scenes/Intro.tsx", files, packages)).toEqual({ kind: "package", path: "three" });
+  expect(resolve("three/addons/controls/OrbitControls.js", "scenes/Intro.tsx", files, packages).kind).toBe("package");
+  // A package the page does not have: the error says how to get it.
+  expect(() => resolve("three", "scenes/Intro.tsx", files)).toThrow("npm install three");
+  expect(() => resolve("@scope/pkg/sub", "scenes/Intro.tsx", files)).toThrow("npm install @scope/pkg`");
+  const code = compile("scenes/Intro.tsx", 'import * as THREE from "three";\nexport const a = THREE;', files, new Set(), new Set(), packages);
+  expect(code).toContain('from "three"');
+});
+
 test("TSX compiles to a Solid module with project imports as @project keys", () => {
   const assets = new Set<string>();
   const source = `
