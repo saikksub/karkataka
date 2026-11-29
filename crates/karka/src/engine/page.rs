@@ -30,6 +30,7 @@ const MARKER_SCRIPT: &str = r##"(() => {
   window.__karkaFrame = (n) =>
     Promise.resolve(window.__karkaReady).then(() => window.__setFrame(n)).then(() => {
       for (let i = 0; i < {BITS}; i++) cells[i].style.background = (n >> i) & 1 ? "#fff" : "#000";
+      console.log("__karka_ready:" + n);
     });
 })();"##;
 
@@ -38,6 +39,9 @@ pub(crate) fn marker_script(height: u32) -> String {
     MARKER_SCRIPT.replace("{H}", &height.to_string()).replace("{CELLS}", &(MARKER_BITS + 2).to_string()).replace("{CELL}", &MARKER_CELL.to_string()).replace("{BITS}", &MARKER_BITS.to_string())
 }
 
+/// Logged when the page has drawn frame `n` into the DOM (and its marker): the engine asks
+/// Chromium to paint only then, so the paint shows that frame and is not wasted on the last one.
+pub(crate) const READY_PREFIX: &str = "__karka_ready:";
 /// Console messages starting with this carry the page's report (see `report_script`).
 pub(crate) const REPORT_PREFIX: &str = "__karka_report:";
 /// Logged just before the page makes its report: the page is busy listing its audio over every
@@ -192,6 +196,7 @@ fn half_drawn_marker_rows_are_not_trusted() {
 
 #[test]
 fn scripts_carry_height_and_frame() {
+    assert!(marker_script(10).contains(&format!("console.log(\"{READY_PREFIX}\" + n)")), "the page says when a frame is ready");
     assert!(marker_script(1920).contains("top:1920px"));
     assert!(marker_script(10).contains("i < 26") && marker_script(10).contains("i < 24"), "bit and check cells");
     assert_eq!(frame_script(42), "window.__karkaFrame(42)");

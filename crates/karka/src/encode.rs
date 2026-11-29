@@ -16,6 +16,11 @@ pub fn default_h264_encoder() -> &'static str {
     "h264_nvenc"
 }
 
+/// Encoders that take BGRA frames and convert them to YUV 4:2:0 themselves, on the GPU.
+fn gpu_converts(encoder: &str) -> bool {
+    encoder.ends_with("_nvenc")
+}
+
 /// The ffmpeg filter that resizes frames to `size` (Lanczos, the sharpest for shrinking).
 fn scale_filter(size: Option<(u32, u32)>) -> Option<String> {
     size.map(|(w, h)| format!("scale={w}:{h}:flags=lanczos"))
@@ -38,8 +43,14 @@ impl Encoder {
         if let Some(filter) = scale_filter(scale_to) {
             command.args(["-vf", &filter]);
         }
+        command.args(["-c:v", encoder, "-b:v", "8M"]);
+        // NVENC takes the BGRA frames as they are and converts them to YUV on the GPU. Asking
+        // ffmpeg for yuv420p instead converts every frame on the CPU first, which at 4K is the
+        // slowest step of a render. Other encoders get yuv420p from ffmpeg.
+        if !gpu_converts(encoder) {
+            command.args(["-pix_fmt", "yuv420p"]);
+        }
         let mut child = command
-            .args(["-c:v", encoder, "-b:v", "8M", "-pix_fmt", "yuv420p"])
             .arg(out)
             .stdin(Stdio::piped())
             .spawn()
@@ -80,6 +91,12 @@ mod tests {
         video.finish().unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn nvenc_converts_colours_itself() {
+        assert!(gpu_converts("h264_nvenc") && gpu_converts("hevc_nvenc"));
+        assert!(!gpu_converts("libx264") && !gpu_converts("mpeg4") && !gpu_converts("h264_videotoolbox"));
     }
 
     #[test]

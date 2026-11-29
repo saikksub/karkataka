@@ -26,6 +26,10 @@ fn report_timeout() -> Duration {
 /// If a begin frame brings no paint at all, send another after this long. Only affects speed,
 /// never which frame is accepted: that is decided by the marker.
 const RETRY_AFTER_MS: i64 = 100;
+/// A page says when a frame is ready (`page::READY_PREFIX`) and the engine paints then. If it has
+/// not said so after this long, paint anyway: a page may wait for requestAnimationFrame, which
+/// only runs when a frame is drawn.
+const READY_FALLBACK_MS: i64 = 30;
 /// Pause before redrawing after a paint that showed an older frame. Redrawing at once starves
 /// the page, which then never applies the frame.
 const REDRAW_AFTER_MS: i64 = 2;
@@ -112,6 +116,8 @@ struct State {
     /// begin frame; without this each stale paint posts its own redraw and they multiply.
     redraw_pending: bool,
     last_progress: Instant,
+    /// The frame whose first paint has been asked for (see `set_frame`).
+    drawn_for: Option<u32>,
     /// Device scale factor: the paint is `scale` times the view's size.
     scale: usize,
     /// Ask the page for its report once it has loaded (see `page::REPORT_SCRIPT`).
@@ -137,6 +143,7 @@ fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Opti
         painted_at: 0,
         redraw_pending: false,
         last_progress: Instant::now(),
+        drawn_for: None,
         scale: job.scale as usize,
         report_wanted: job.report,
         reporting: false,
@@ -190,10 +197,28 @@ fn run_script(browser: &Browser, script: &str) {
     }
 }
 
-/// Start frame `n`: apply it in the page, then draw until a paint's marker shows it.
+/// Start frame `n`: apply it in the page, then draw until a paint's marker shows it. The first
+/// paint waits for the page to say the frame is ready (`page_ready`), or `READY_FALLBACK_MS`.
 fn set_frame(state: &Shared, browser: &Browser, n: u32) {
+    state.borrow_mut().drawn_for = None;
     run_script(browser, &page::frame_script(n));
-    begin_frame(state, browser);
+    let mut task = KarkaFirstDraw::new(state.clone(), browser.clone(), n);
+    post_delayed_task(ThreadId::UI, Some(&mut task), READY_FALLBACK_MS);
+}
+
+/// The first paint of frame `n`, once (the page's ready message or the fallback, whichever is first).
+fn first_draw(state: &Shared, browser: &Browser, n: u32) {
+    let go = {
+        let mut s = state.borrow_mut();
+        let go = s.n == n && s.drawn_for != Some(n) && s.n < s.frames && s.error.is_none();
+        if go {
+            s.drawn_for = Some(n);
+        }
+        go
+    };
+    if go {
+        begin_frame(state, browser);
+    }
 }
 
 /// Record `error` (the first one wins) and close the browser, which ends the message loop.
@@ -268,6 +293,20 @@ wrap_task! {
             if retry {
                 begin_frame(&self.state, &self.browser);
             }
+        }
+    }
+}
+
+wrap_task! {
+    struct KarkaFirstDraw {
+        state: Shared,
+        browser: Browser,
+        n: u32,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            first_draw(&self.state, &self.browser, self.n);
         }
     }
 }
@@ -495,6 +534,12 @@ wrap_display_handler! {
             _line: c_int,
         ) -> c_int {
             let message = message.map(CefString::to_string).unwrap_or_default();
+            if let Some(n) = message.strip_prefix(page::READY_PREFIX) {
+                if let (Ok(n), Some(browser)) = (n.parse::<u32>(), browser) {
+                    first_draw(&self.state, browser, n);
+                }
+                return 1;
+            }
             if message.starts_with(page::REPORTING_PREFIX) {
                 let mut state = self.state.borrow_mut();
                 state.reporting = true;
