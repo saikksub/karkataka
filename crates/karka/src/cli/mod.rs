@@ -225,6 +225,15 @@ struct EngineArgs {
     /// ffmpeg video encoder [default: h264_nvenc, h264_videotoolbox on macOS]
     #[arg(long)]
     encoder: Option<String>,
+    /// Target bitrate, such as 20M or 8000k. Replaces the constant-quality default
+    #[arg(long, conflicts_with = "quality")]
+    bitrate: Option<String>,
+    /// Constant quality, 0 (best) to 51 (worst) [default: 18]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=51))]
+    quality: Option<u32>,
+    /// The encoder's preset, such as slow or p7 (nvenc)
+    #[arg(long)]
+    preset: Option<String>,
     /// auto: probe cores and free memory and pick single or multi before starting.
     /// single: one browser in this process. multi: several browsers, one process each
     #[arg(long, value_enum, default_value = "auto")]
@@ -327,13 +336,13 @@ fn run(command: Command) -> Result<Value, Failure> {
             let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
             let page = page.page(&target)?;
             let (workers, why) = engine.workers(page.frames)?;
-            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), workers, workers_why: why, gpu: !engine.software, scale })?)
+            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: !engine.software, scale })?)
         }
         Command::Render { target, out, progress, scale, page, engine } => {
             page.none_for_project()?;
             types::ensure(&crate::project::page::locate(&target).1)?;
             let workers = |frames| engine.workers(frames);
-            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), workers: &workers, gpu: !engine.software, scale })
+            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: !engine.software, scale })
         }
         Command::Studio { project, port } => {
             types::ensure(&crate::project::page::locate(&project).1)?;
@@ -341,12 +350,16 @@ fn run(command: Command) -> Result<Value, Failure> {
         }
         Command::Smoke { out, frames, page, engine } => {
             let (workers, why) = engine.workers(frames)?;
-            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), page: page.as_deref(), workers, workers_why: why, gpu: !engine.software })?)
+            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), page: page.as_deref(), workers, workers_why: why, gpu: !engine.software })?)
         }
     }
 }
 
 impl EngineArgs {
+    fn tuning(&self) -> crate::encode::Tuning {
+        crate::encode::Tuning { bitrate: self.bitrate.clone(), quality: self.quality, preset: self.preset.clone() }
+    }
+
     fn workers(&self, frames: u32) -> Result<(u32, String), String> {
         choose_workers(self.mode, self.workers, frames, || probe::plan(&probe::probe(), frames))
     }

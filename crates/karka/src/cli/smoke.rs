@@ -19,6 +19,7 @@ pub struct Options<'a> {
     pub out: &'a Path,
     pub frames: u32,
     pub encoder: Option<&'a str>,
+    pub tuning: crate::encode::Tuning,
     pub page: Option<&'a Path>,
     pub workers: u32,
     /// Why this worker count was chosen, reported in the result.
@@ -36,7 +37,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     let png_path = out.join("frame0.png");
     let mp4_path = out.join("smoke.mp4");
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
-    let mut video = crate::encode::Encoder::spawn(&mp4_path, WIDTH, HEIGHT, FPS, encoder, None)?;
+    let mut video = crate::encode::Encoder::spawn(&mp4_path, WIDTH, HEIGHT, FPS, encoder, None, &opts.tuning)?;
 
     let started = std::time::Instant::now();
     let url = crate::engine::data_url(&html);

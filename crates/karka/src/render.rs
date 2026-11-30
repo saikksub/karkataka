@@ -22,6 +22,7 @@ pub struct Options<'a> {
     /// Print `{"frame": done, "frames": total}` to stderr after each frame.
     pub progress: bool,
     pub encoder: Option<&'a str>,
+    pub tuning: crate::encode::Tuning,
     pub workers: u32,
     pub workers_why: String,
     pub gpu: bool,
@@ -114,7 +115,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
     let (painted_w, painted_h) = scaling.painted(page.width, page.height);
     let resize = scaling.resizes(page.width, page.height).then_some((scaling.width, scaling.height));
-    let mut video = crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize)?;
+    let mut video = crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize, &opts.tuning)?;
     let started = std::time::Instant::now();
     let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu, scale: scaling.device, report: true };
     let report = crate::engine::render(&job, |n, bgra| {

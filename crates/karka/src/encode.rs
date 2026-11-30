@@ -26,6 +26,54 @@ fn scale_filter(size: Option<(u32, u32)>) -> Option<String> {
     size.map(|(w, h)| format!("scale={w}:{h}:flags=lanczos"))
 }
 
+/// How much to spend on each frame: a target bitrate, or a constant quality (the default).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tuning {
+    /// A target bitrate such as `20M` or `8000k`. Excludes `quality`.
+    pub bitrate: Option<String>,
+    /// Constant quality, 0 (best) to 51 (worst), like x264's CRF. Default 18.
+    pub quality: Option<u32>,
+    /// The encoder's own preset (`slow`, `medium`, `p5`...), passed through as `-preset`.
+    pub preset: Option<String>,
+}
+
+pub const DEFAULT_QUALITY: u32 = 18;
+pub const MAX_QUALITY: u32 = 51;
+
+impl Tuning {
+    /// The ffmpeg arguments that set the rate for `encoder`.
+    fn args(&self, encoder: &str) -> Result<Vec<String>, String> {
+        let mut args: Vec<String> = Vec::new();
+        if let Some(bitrate) = &self.bitrate {
+            if self.quality.is_some() {
+                return Err("--bitrate and --quality cannot be used together".into());
+            }
+            args.extend(["-b:v".into(), bitrate.clone()]);
+        } else {
+            let q = self.quality.unwrap_or(DEFAULT_QUALITY);
+            if q > MAX_QUALITY {
+                return Err(format!("--quality must be 0 to {MAX_QUALITY} (got {q})"));
+            }
+            let strs = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            args.extend(if encoder.ends_with("_nvenc") {
+                strs(&["-rc", "vbr", "-cq", &q.to_string(), "-b:v", "0"])
+            } else if encoder == "libx264" || encoder == "libx265" {
+                strs(&["-crf", &q.to_string()])
+            } else if encoder.ends_with("_videotoolbox") {
+                // VideoToolbox takes 1 (worst) to 100 (best).
+                strs(&["-q:v", &(100 - q * 99 / MAX_QUALITY).to_string()])
+            } else {
+                // Other encoders (mpeg4 and so on) use qscale, 1 (best) to 31.
+                strs(&["-q:v", &(q * 30 / MAX_QUALITY + 1).to_string()])
+            });
+        }
+        if let Some(preset) = &self.preset {
+            args.extend(["-preset".into(), preset.clone()]);
+        }
+        Ok(args)
+    }
+}
+
 pub struct Encoder {
     child: Child,
     stdin: ChildStdin,
@@ -34,7 +82,7 @@ pub struct Encoder {
 impl Encoder {
     /// Start `ffmpeg -f rawvideo -pix_fmt bgra ... -c:v <encoder> <out>`. The frames are `width` x
     /// `height`; with `scale_to` the video is that size instead (ffmpeg resizes each frame).
-    pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>) -> Result<Self, String> {
+    pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>, tuning: &Tuning) -> Result<Self, String> {
         let mut command = Command::new("ffmpeg");
         command
             .args(["-y", "-hide_banner", "-loglevel", "error"])
@@ -43,7 +91,7 @@ impl Encoder {
         if let Some(filter) = scale_filter(scale_to) {
             command.args(["-vf", &filter]);
         }
-        command.args(["-c:v", encoder, "-b:v", "8M"]);
+        command.args(["-c:v", encoder]).args(tuning.args(encoder)?);
         // NVENC takes the BGRA frames as they are and converts them to YUV on the GPU. Asking
         // ffmpeg for yuv420p instead converts every frame on the CPU first, which at 4K is the
         // slowest step of a render. Other encoders get yuv420p from ffmpeg.
@@ -84,7 +132,7 @@ mod tests {
     fn encodes_frames_to_a_file() {
         let path = out("ok.mp4");
         // mpeg4 is built into every FFmpeg, so this runs without a hardware encoder.
-        let mut video = Encoder::spawn(&path, 16, 16, 30, "mpeg4", None).unwrap();
+        let mut video = Encoder::spawn(&path, 16, 16, 30, "mpeg4", None, &Tuning::default()).unwrap();
         for v in 0..3u8 {
             video.write_frame(&[v * 80; 16 * 16 * 4]).unwrap();
         }
@@ -105,7 +153,7 @@ mod tests {
         assert_eq!(scale_filter(Some((540, 960))).as_deref(), Some("scale=540:960:flags=lanczos"));
         let path = out("scaled.mp4");
         // 32x32 frames in, a 16x16 video out.
-        let mut video = Encoder::spawn(&path, 32, 32, 30, "mpeg4", Some((16, 16))).unwrap();
+        let mut video = Encoder::spawn(&path, 32, 32, 30, "mpeg4", Some((16, 16)), &Tuning::default()).unwrap();
         for v in 0..3u8 {
             video.write_frame(&[v * 80; 32 * 32 * 4]).unwrap();
         }
@@ -119,14 +167,25 @@ mod tests {
     fn reports_ffmpeg_failures() {
         // ffmpeg rejects the encoder and exits; finish reports its exit status. (The small write
         // may or may not land before it exits, so its result is not checked.)
-        let mut video = Encoder::spawn(&out("bad.mp4"), 16, 16, 30, "no-such-encoder", None).unwrap();
+        let mut video = Encoder::spawn(&out("bad.mp4"), 16, 16, 30, "no-such-encoder", None, &Tuning::default()).unwrap();
         let _ = video.write_frame(&[0; 16 * 16 * 4]);
         assert!(video.finish().unwrap_err().starts_with("ffmpeg exited with"));
         // ffmpeg may read some input before it gives up, but once it has exited writing fails.
-        let mut video = Encoder::spawn(&out("bad.mp4"), 1024, 1024, 30, "no-such-encoder", None).unwrap();
+        let mut video = Encoder::spawn(&out("bad.mp4"), 1024, 1024, 30, "no-such-encoder", None, &Tuning::default()).unwrap();
         let frame = vec![0; 1024 * 1024 * 4];
         let error = (0..100).find_map(|_| video.write_frame(&frame).err()).expect("writing never failed");
         assert!(error.starts_with("ffmpeg stopped reading frames"), "{error}");
+    }
+
+    #[test]
+    fn tuning_picks_rate_arguments() {
+        let t = Tuning::default();
+        assert_eq!(t.args("libx264").unwrap(), ["-crf", "18"]);
+        assert_eq!(t.args("h264_nvenc").unwrap(), ["-rc", "vbr", "-cq", "18", "-b:v", "0"]);
+        let rate = Tuning { bitrate: Some("40M".into()), preset: Some("slow".into()), ..Tuning::default() };
+        assert_eq!(rate.args("h264_nvenc").unwrap(), ["-b:v", "40M", "-preset", "slow"]);
+        assert!(Tuning { bitrate: Some("1M".into()), quality: Some(20), ..Tuning::default() }.args("libx264").is_err());
+        assert!(Tuning { quality: Some(52), ..Tuning::default() }.args("libx264").is_err());
     }
 
     #[test]

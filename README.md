@@ -224,6 +224,9 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
 - `--workers N`: the number of processes in `multi` mode;
 - `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU.
+- `--quality <0-51>`: constant quality, lower is better (default 18, like x264's CRF; NVENC uses `-cq`, VideoToolbox maps it to `-q:v`). The file size follows the picture, with no bitrate cap.
+- `--bitrate <rate>`: a target bitrate instead, such as `40M` or `8000k`. It cannot be combined with `--quality`.
+- `--preset <name>`: the encoder's own preset, such as `slow` (libx264) or `p7` (NVENC).
 
 `still` and `render` take `--scale <n>` (0.1 to 4, default 1): the size of the picture as a multiple of the project's. The scenes still lay out at the project's width and height, so nothing moves:
 - `--scale 2` makes 2160x3840 from a 1080x1920 project (4K for 1080p). It is drawn sharp at the new size, text and vectors included (the page is zoomed, as a browser zoom is), not stretched. Code that draws its own pixels, such as a canvas or WebGL, can read `devicePixelRatio` (the scale) to match.

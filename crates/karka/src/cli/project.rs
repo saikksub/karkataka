@@ -213,6 +213,7 @@ pub struct RenderArgs<'a> {
     pub out: Option<&'a Path>,
     pub progress: bool,
     pub encoder: Option<&'a str>,
+    pub tuning: crate::encode::Tuning,
     /// Picks the worker count for the project's length, and says why.
     pub workers: &'a dyn Fn(u32) -> Result<(u32, String), String>,
     pub gpu: bool,
@@ -225,7 +226,7 @@ pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let (dir, name) = out_dir(path);
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
     let (workers, why) = (args.workers)(prepared.duration as u32)?;
-    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, workers, workers_why: why, gpu: args.gpu, scale: args.scale }))?)
+    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers, workers_why: why, gpu: args.gpu, scale: args.scale }))?)
 }
 
 #[cfg(test)]
