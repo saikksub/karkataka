@@ -223,7 +223,7 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 `still`, `render` and `smoke` take `--software`, which paints on the CPU (faster for most videos; the GPU is faster for 3D transforms and filters). `render` and `smoke` also take:
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
 - `--workers N`: the number of processes in `multi` mode;
-- `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU.
+- `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU. Set `KARKA_FFMPEG=/path/to/ffmpeg` to run an FFmpeg other than the one on `PATH` (its `ffprobe` is used too, if it sits beside it). This helps when the system FFmpeg needs a newer NVIDIA driver than your GPU has: build FFmpeg against the [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) version your driver supports.
 - `--quality <0-51>`: constant quality, lower is better (default 18, like x264's CRF; NVENC uses `-cq`, VideoToolbox maps it to `-q:v`). The file size follows the picture, with no bitrate cap.
 - `--bitrate <rate>`: a target bitrate instead, such as `40M` or `8000k`. It cannot be combined with `--quality`.
 - `--preset <name>`: the encoder's own preset, such as `slow` (libx264) or `p7` (NVENC).

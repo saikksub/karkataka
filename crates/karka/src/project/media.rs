@@ -26,7 +26,7 @@ impl MediaInfo {
 
 /// What `path` contains. Fails with ffprobe's message when it cannot read it.
 pub fn probe(path: &Path) -> Result<MediaInfo, String> {
-    let out = run(Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration,format_name:stream=codec_type,width,height,avg_frame_rate", "-of", "json"]).arg(path), "ffprobe")?;
+    let out = run(Command::new(crate::encode::ffprobe()).args(["-v", "error", "-show_entries", "format=duration,format_name:stream=codec_type,width,height,avg_frame_rate", "-of", "json"]).arg(path), "ffprobe")?;
     // ffprobe prints JSON when it succeeds; anything else reads as a file with nothing in it.
     let info: Value = serde_json::from_str(&out).unwrap_or_default();
     let streams = info["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -91,7 +91,7 @@ pub fn extract_frames(src: &Path, range: &FrameRange, cache: &Path) -> Result<(P
         let at = (range.trim + range.first) as f64 / range.fps as f64;
         let filter = format!("fps={},{scale}", range.fps);
         run(
-            Command::new("ffmpeg")
+            Command::new(crate::encode::ffmpeg())
                 .args(["-v", "error", "-ss", &at.to_string(), "-i"])
                 .arg(src)
                 .args(["-frames:v", &range.count.to_string(), "-vf", &filter, "-q:v", "3"])

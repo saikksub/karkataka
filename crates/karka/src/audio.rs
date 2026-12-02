@@ -21,11 +21,11 @@ pub struct Clip {
 /// Mix `clips` and mux them into `video` as AAC, replacing the file. The video stream is copied,
 /// not re-encoded. Clips play over each other at their own volumes (no automatic lowering).
 pub fn add_audio(video: &Path, clips: &[Clip]) -> Result<(), String> {
-    mux("ffmpeg", video, clips)
+    mux(&crate::encode::ffmpeg(), video, clips)
 }
 
 /// `add_audio` with `ffmpeg` as the program to run, so tests can make it fail.
-fn mux(ffmpeg: &str, video: &Path, clips: &[Clip]) -> Result<(), String> {
+fn mux(ffmpeg: &Path, video: &Path, clips: &[Clip]) -> Result<(), String> {
     if clips.is_empty() {
         return Ok(());
     }
@@ -198,10 +198,10 @@ mod tests {
     #[test]
     fn reports_a_missing_ffmpeg_and_a_missing_output() {
         let clips = [clip("a.wav", 0.0, 0.0, 1.0, 1.0)];
-        let error = mux("/nonexistent/ffmpeg", Path::new("v.mp4"), &clips).unwrap_err();
+        let error = mux(Path::new("/nonexistent/ffmpeg"), Path::new("v.mp4"), &clips).unwrap_err();
         assert!(error.starts_with("cannot start ffmpeg"), "{error}");
         // `true` exits 0 without writing the muxed file, so there is nothing to put in place.
-        let error = mux("true", &tmp("never.mp4"), &clips).unwrap_err();
+        let error = mux(Path::new("true"), &tmp("never.mp4"), &clips).unwrap_err();
         assert!(error.starts_with("cannot replace"), "{error}");
     }
 }

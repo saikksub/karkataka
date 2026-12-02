@@ -1,8 +1,29 @@
 //! Encode raw BGRA frames to video by piping them into an `ffmpeg` process.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+
+/// The `ffmpeg` to run: `$KARKA_FFMPEG` when set, else `ffmpeg` from `PATH`. Set it to use a
+/// build other than the system one, such as one made for an older NVIDIA driver's NVENC.
+pub fn ffmpeg() -> PathBuf {
+    tool(std::env::var_os("KARKA_FFMPEG").map(PathBuf::from), "ffmpeg")
+}
+
+/// The `ffprobe` next to `ffmpeg()` when `$KARKA_FFMPEG` points at a build that has one, else
+/// `ffprobe` from `PATH`.
+pub fn ffprobe() -> PathBuf {
+    tool(std::env::var_os("KARKA_FFMPEG").map(PathBuf::from), "ffprobe")
+}
+
+/// `name` in the folder of `ffmpeg` (a custom ffmpeg) if it is there, else `name` from `PATH`.
+fn tool(ffmpeg: Option<PathBuf>, name: &str) -> PathBuf {
+    match ffmpeg {
+        Some(path) if name == "ffmpeg" => path,
+        Some(path) => path.with_file_name(name).is_file().then(|| path.with_file_name(name)).unwrap_or_else(|| name.into()),
+        None => name.into(),
+    }
+}
 
 /// The hardware H.264 encoder for this platform. VideoToolbox is the macOS hardware encoder.
 #[cfg(target_os = "macos")]
@@ -83,7 +104,7 @@ impl Encoder {
     /// Start `ffmpeg -f rawvideo -pix_fmt bgra ... -c:v <encoder> <out>`. The frames are `width` x
     /// `height`; with `scale_to` the video is that size instead (ffmpeg resizes each frame).
     pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>, tuning: &Tuning) -> Result<Self, String> {
-        let mut command = Command::new("ffmpeg");
+        let mut command = Command::new(ffmpeg());
         command
             .args(["-y", "-hide_banner", "-loglevel", "error"])
             .args(["-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{width}x{height}")])
@@ -123,6 +144,20 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn karka_ffmpeg_picks_the_tools() {
+        assert_eq!(tool(None, "ffmpeg"), PathBuf::from("ffmpeg"));
+        assert_eq!(tool(None, "ffprobe"), PathBuf::from("ffprobe"));
+        let dir = out("tools");
+        std::fs::create_dir_all(&dir).unwrap();
+        let custom = dir.join("ffmpeg");
+        assert_eq!(tool(Some(custom.clone()), "ffmpeg"), custom);
+        // No ffprobe beside the custom ffmpeg: the one on PATH.
+        assert_eq!(tool(Some(custom.clone()), "ffprobe"), PathBuf::from("ffprobe"));
+        std::fs::write(dir.join("ffprobe"), "").unwrap();
+        assert_eq!(tool(Some(custom), "ffprobe"), dir.join("ffprobe"));
+    }
 
     fn out(name: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("karka-encode-test-{}-{name}", std::process::id()))
