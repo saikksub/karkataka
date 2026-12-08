@@ -125,7 +125,8 @@ fn mux_windowed(ffmpeg: &Path, video: &Path, clips: &[Clip], window: f64) -> Res
 }
 
 /// Mix samples `[from, to)` of the video into `out`: silence of exactly that length, plus the part of
-/// each clip that sounds in it.
+/// each clip that sounds in it. `pan` makes every clip stereo: a mono clip plays at its full level in
+/// both channels (ffmpeg's own mono to stereo lowers each channel by 3 dB), a stereo clip is unchanged.
 fn mix_window(ffmpeg: &Path, clips: &[Clip], from: u64, to: u64, out: &Path) -> Result<(), String> {
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
@@ -144,7 +145,7 @@ fn mix_window(ffmpeg: &Path, clips: &[Clip], from: u64, to: u64, out: &Path) -> 
         cmd.args(["-i", &c.src]);
         n += 1;
         graph += &format!(
-            "[{n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS,volume={},adelay=delays={}S:all=1[c{n}];",
+            "[{n}:a]aresample=48000,pan=stereo|FL=FL+FC|FR=FR+FC,aformat=sample_fmts=fltp,atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS,volume={},adelay=delays={}S:all=1[c{n}];",
             c.volume,
             a - from,
         );
@@ -300,12 +301,13 @@ mod tests {
         std::fs::remove_file(beep).unwrap();
     }
 
-    /// The audio track decoded as mono f32 samples at 48 kHz.
+    /// The audio track's first channel as f32 samples at 48 kHz (not a downmix, which would hide a
+    /// level change between a mono and a stereo track).
     fn pcm(path: &Path) -> Vec<f32> {
         let out = Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-i"])
             .arg(path)
-            .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+            .args(["-vn", "-af", "pan=mono|c0=c0", "-ar", "48000", "-f", "f32le", "-"])
             .output()
             .unwrap();
         out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
