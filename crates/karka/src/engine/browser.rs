@@ -103,8 +103,6 @@ fn ensure(ok: bool, error: &str) -> Result<(), String> {
 struct State {
     frames: u32,
     step: u32,
-    width: usize,
-    height: usize,
     /// Frame currently being produced.
     n: u32,
     started: bool,
@@ -118,8 +116,8 @@ struct State {
     last_progress: Instant,
     /// The frame whose first paint has been asked for (see `set_frame`).
     drawn_for: Option<u32>,
-    /// Device scale factor: the paint is `scale` times the view's size.
-    scale: usize,
+    /// Where the video and the marker row are in a paint.
+    geometry: super::Geometry,
     /// Ask the page for its report once it has loaded (see `page::REPORT_SCRIPT`).
     report_wanted: bool,
     /// The page is making its report: it can take longer than a frame.
@@ -135,8 +133,6 @@ fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Opti
     let state: Shared = Rc::new(RefCell::new(State {
         frames: job.frames,
         step,
-        width: job.width as usize,
-        height: job.height as usize,
         n: first,
         started: false,
         begin_frames: 0,
@@ -144,7 +140,7 @@ fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Opti
         redraw_pending: false,
         last_progress: Instant::now(),
         drawn_for: None,
-        scale: job.scale as usize,
+        geometry: super::Geometry::new(job.width, job.height, job.scale),
         report_wanted: job.report,
         reporting: false,
         tx: Some(tx),
@@ -157,11 +153,12 @@ fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Opti
         ..Default::default()
     };
     let browser_settings = BrowserSettings { windowless_frame_rate: 60, ..Default::default() };
+    let g = super::Geometry::new(job.width, job.height, job.scale);
     let mut client = KarkaClient::new(
-        // The view has `scale` px per CSS px of the page, which is zoomed to fill it, and one extra
-        // row (`scale` px tall) for the frame marker.
-        KarkaRender::new(state.clone(), (job.width * job.scale) as c_int, ((job.height + 1) * job.scale) as c_int),
-        KarkaLoad::new(state.clone(), job.height, job.scale),
+        // The view has `zoom` px per CSS px of the page, which is zoomed to fill it, and extra rows
+        // below the video for the frame marker (see `Geometry`).
+        KarkaRender::new(state.clone(), g.width as c_int, g.view_height as c_int),
+        KarkaLoad::new(state.clone(), g),
         KarkaLifeSpan::new(),
         KarkaDisplay::new(state.clone()),
     );
@@ -438,25 +435,26 @@ wrap_render_handler! {
             if type_ != PaintElementType::default() || buffer.is_null() {
                 return;
             }
-            // The paint is in device pixels: `scale` per CSS px, in the page's width and height.
-            let (n, w, h, scale, active) = {
+            // The paint is in device pixels: the video, then the marker row (see `Geometry`).
+            let (n, g, active) = {
                 let s = self.state.borrow();
-                (s.n, s.width * s.scale, s.height * s.scale, s.scale, s.started && s.n < s.frames && s.error.is_none())
+                (s.n, s.geometry, s.started && s.n < s.frames && s.error.is_none())
             };
+            let (w, h, view_h) = (g.width, g.height, g.view_height);
             // Paints before the first frame starts or after the last one (while closing) are not ours.
             if !active {
                 return;
             }
-            if (width as usize, height as usize) != (w, h + scale) {
-                return fail(&self.state, browser, format!("frame {n}: paint is {width}x{height}, expected {w}x{}", h + scale));
+            if (width as usize, height as usize) != (w, view_h) {
+                return fail(&self.state, browser, format!("frame {n}: paint is {width}x{height}, expected {w}x{view_h}"));
             }
             {
                 let mut s = self.state.borrow_mut();
                 s.painted_at = s.begin_frames;
             }
             // SAFETY: CEF passes a BGRA buffer of width*height*4 bytes, valid for this call.
-            let pixels = unsafe { std::slice::from_raw_parts(buffer, w * (h + scale) * 4) };
-            if page::read_marker(pixels, w, h, scale) == Some(n) {
+            let pixels = unsafe { std::slice::from_raw_parts(buffer, w * view_h * 4) };
+            if page::read_marker_at(pixels, w, g.sample_y, g.cell_px) == Some(n) {
                 emit(&self.state, browser, pixels[..w * h * 4].to_vec());
             } else if !std::mem::replace(&mut self.state.borrow_mut().redraw_pending, true) {
                 // An older frame (or nothing yet): draw again, a little later and from a fresh
@@ -471,15 +469,15 @@ wrap_render_handler! {
 /// The browser zoom level that makes the page `scale` times as big: Chromium's zoom steps are
 /// 1.2 to the power of the level. The view is `scale` times as many px, so the page still lays out
 /// at its own width and height in CSS px, and text and vectors are drawn sharp at the new size.
-fn zoom_level(scale: u32) -> f64 {
-    f64::from(scale).ln() / 1.2f64.ln()
+/// Below 1 (painted small) the level is negative and the page is drawn smaller, still sharp.
+fn zoom_level(scale: f64) -> f64 {
+    scale.ln() / 1.2f64.ln()
 }
 
 wrap_load_handler! {
     struct KarkaLoad {
         state: Shared,
-        height: u32,
-        scale: u32,
+        geometry: super::Geometry,
     }
 
     impl LoadHandler {
@@ -495,9 +493,10 @@ wrap_load_handler! {
             if start {
                 self.state.borrow_mut().last_progress = Instant::now();
                 if let Some(host) = browser.host() {
-                    host.set_zoom_level(zoom_level(self.scale));
+                    host.set_zoom_level(zoom_level(self.geometry.zoom));
                 }
-                run_script(browser, &page::marker_script(self.height));
+                let g = self.geometry;
+                run_script(browser, &page::marker_script_at(g.top_css, g.row_css, g.cell_css));
                 if self.state.borrow().report_wanted {
                     run_script(browser, page::REPORT_SCRIPT);
                 }

@@ -18,6 +18,70 @@ const MAX_FRAMES: u32 = 1 << page::MARKER_BITS;
 pub const MAX_SCALE: u32 = 4;
 /// The marker row is 26 cells of 4 px.
 const MIN_WIDTH: u32 = page::MARKER_WIDTH as u32;
+/// The smallest scale painted small (see `Geometry`): below it the marker's cells (one CSS px
+/// widened to cover at least one device px) would not fit in a narrow video.
+pub const MIN_SMALL_SCALE: f64 = 0.25;
+
+/// The size of a scale below 1 painted small: each side scaled, rounded, and then down to an even
+/// number of px if odd (yuv420p video needs even sizes): 0.4444 of 1920x1080 is 852x480.
+pub fn small_size(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    let even = |n: u32| (((f64::from(n) * scale).round() as u32) & !1).max(2);
+    (even(width), even(height))
+}
+
+/// Where the pixels of a paint are. At a whole scale (1 to `MAX_SCALE`) the view is `scale` px
+/// per CSS px and the marker row is 1 CSS px tall with 4 CSS px cells, as it always was. Below 1
+/// ("painted small", for fast previews) the view is the small video size and the page is zoomed
+/// down to fill it, so Chromium paints only those pixels; the marker row and its cells are made
+/// taller and wider in CSS px so each still covers whole device px and reads back exactly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Geometry {
+    /// Browser zoom: device px per CSS px.
+    pub zoom: f64,
+    /// The video's pixels (the marker row below them is cropped off).
+    pub width: usize,
+    pub height: usize,
+    /// The view's height: the video plus the marker row.
+    pub view_height: usize,
+    /// The marker row: its top and height, and each cell's width, in CSS px.
+    pub top_css: f64,
+    pub row_css: u32,
+    pub cell_css: u32,
+    /// The device px row the marker is read from, and each cell's width in device px.
+    pub sample_y: usize,
+    pub cell_px: f64,
+}
+
+impl Geometry {
+    pub(crate) fn new(width: u32, height: u32, scale: f64) -> Geometry {
+        let cell = page::MARKER_CELL as u32;
+        if scale >= 1.0 {
+            let s = scale as usize;
+            let (w, h) = (width as usize, height as usize);
+            return Geometry { zoom: scale, width: w * s, height: h * s, view_height: (h + 1) * s, top_css: f64::from(height), row_css: 1, cell_css: cell, sample_y: h * s + s / 2, cell_px: (cell as usize * s) as f64 };
+        }
+        let (w, h) = small_size(width, height, scale);
+        // The larger of the two ratios: the page fills the view, and the rounding down cuts off
+        // at most a px or two of its right or bottom edge rather than showing past it.
+        let zoom = (f64::from(w) / f64::from(width)).max(f64::from(h) / f64::from(height));
+        let widen = (1.0 / zoom).ceil() as u32;
+        let row_css = (3.0 / zoom).ceil() as u32;
+        let row_px = (f64::from(row_css) * zoom).ceil() as usize;
+        Geometry {
+            zoom,
+            width: w as usize,
+            height: h as usize,
+            view_height: h as usize + row_px,
+            // The row starts exactly at the video's bottom edge in device px.
+            top_css: f64::from(h) / zoom,
+            row_css,
+            cell_css: cell * widen,
+            // At least 3 device px tall: the middle one is fully inside the row.
+            sample_y: h as usize + 1,
+            cell_px: f64::from(cell * widen) * zoom,
+        }
+    }
+}
 
 /// What to render.
 #[derive(Clone, Copy)]
@@ -36,7 +100,8 @@ pub struct Job<'a> {
     /// Device scale factor: pixels painted per CSS pixel. The page still lays out at `width` x
     /// `height`, but frames come back `scale` times as wide and tall (1 to `MAX_SCALE`), sharp
     /// rather than stretched: a 1080x1920 video with scale 2 is a 2160x3840 picture.
-    pub scale: u32,
+    /// A whole number, or (painted small, see `Geometry`) from `MIN_SMALL_SCALE` to below 1.
+    pub scale: f64,
     /// Ask the page for its report (its audio clips) before frame 0. That makes the page show
     /// every frame once, so a still, which has no use for audio, leaves it out.
     pub report: bool,
@@ -89,8 +154,10 @@ fn check(job: &Job) -> Result<(), String> {
     if job.width < MIN_WIDTH || job.height == 0 {
         return Err(format!("the video must be at least {MIN_WIDTH} px wide and 1 px tall (got {}x{})", job.width, job.height));
     }
-    if !(1..=MAX_SCALE).contains(&job.scale) {
-        return Err(format!("the scale must be from 1 to {MAX_SCALE} (got {})", job.scale));
+    let whole = job.scale.fract() == 0.0 && (1.0..=f64::from(MAX_SCALE)).contains(&job.scale);
+    let small = (MIN_SMALL_SCALE..1.0).contains(&job.scale);
+    if !(whole || small) {
+        return Err(format!("the scale must be from 1 to {MAX_SCALE} (whole), or from {MIN_SMALL_SCALE} to below 1 (got {})", job.scale));
     }
     if job.frames > MAX_FRAMES {
         return Err(format!("at most {MAX_FRAMES} frames per render (got {})", job.frames));
@@ -100,13 +167,42 @@ fn check(job: &Job) -> Result<(), String> {
 
 #[test]
 fn rejects_sizes_and_lengths_it_cannot_render() {
-    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true, scale: 1, report: true };
+    let job = Job { url: "", width: 1920, height: 1080, frames: 10, workers: 1, gpu: true, scale: 1.0, report: true };
     assert!(check(&job).is_ok());
-    assert!(check(&Job { scale: 0, ..job }).unwrap_err().contains("from 1 to 4"));
-    assert!(check(&Job { scale: 5, ..job }).is_err());
+    assert!(check(&Job { scale: 0.0, ..job }).unwrap_err().contains("from 1 to 4"));
+    assert!(check(&Job { scale: 5.0, ..job }).is_err());
+    assert!(check(&Job { scale: 1.5, ..job }).is_err());
+    assert!(check(&Job { scale: 0.2, ..job }).is_err());
+    assert!(check(&Job { scale: 0.4444, ..job }).is_ok());
     assert!(check(&Job { width: 103, ..job }).unwrap_err().contains("104 px"));
     assert!(check(&Job { height: 0, ..job }).is_err());
     assert!(check(&Job { frames: MAX_FRAMES + 1, ..job }).unwrap_err().contains("16777216"));
     assert!(render_frame(&Job { width: 10, ..job }, 0).is_err());
     assert!(render_frame(&job, 10).unwrap_err().contains("past the last frame (9)"));
+}
+
+#[test]
+fn geometry_at_whole_scales_is_what_it_always_was() {
+    let g = Geometry::new(1080, 1920, 2.0);
+    assert_eq!((g.width, g.height, g.view_height, g.sample_y, g.row_css, g.cell_css), (2160, 3840, 3842, 3841, 1, 4));
+    assert_eq!((g.top_css, g.cell_px, g.zoom), (1920.0, 8.0, 2.0));
+    let g = Geometry::new(1920, 1080, 1.0);
+    assert_eq!((g.width, g.height, g.view_height, g.sample_y), (1920, 1080, 1081, 1080));
+}
+
+#[test]
+fn geometry_painted_small() {
+    // 480p from 1080p: 852x480 (853.3 rounded down to even), zoomed by 480 / 1080.
+    let g = Geometry::new(1920, 1080, 0.4444);
+    assert_eq!((g.width, g.height), (852, 480));
+    assert!((g.zoom - 480.0 / 1080.0).abs() < 1e-9);
+    assert!((g.top_css * g.zoom - 480.0).abs() < 1e-9, "the marker row starts at the video's bottom edge");
+    assert!(g.view_height >= g.height + 3 && g.sample_y == g.height + 1);
+    assert!(g.cell_px >= 2.0, "a cell covers whole device px around its middle");
+    assert!(26.0 * f64::from(g.cell_css) <= 1920.0 && (26.0 * g.cell_px) as usize <= g.width);
+    // A phone video at a quarter: 270x480, and the marker still fits its width.
+    let g = Geometry::new(1080, 1920, 0.25);
+    assert_eq!((g.width, g.height), (270, 480));
+    assert!(26.0 * f64::from(g.cell_css) <= 1080.0);
+    assert_eq!(small_size(1920, 1080, 0.5), (960, 540));
 }

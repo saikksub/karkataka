@@ -18,11 +18,11 @@ pub(crate) const MARKER_WIDTH: usize = (MARKER_BITS + 2) * MARKER_CELL;
 /// is not ready at load (it compiles its scenes first) sets `window.__karkaReady` to a promise.
 const MARKER_SCRIPT: &str = r##"(() => {
   const row = document.createElement("div");
-  row.style.cssText = "position:fixed;left:0;top:{H}px;height:1px;display:flex;z-index:2147483647;pointer-events:none";
+  row.style.cssText = "position:fixed;left:0;top:{H}px;height:{ROW}px;display:flex;z-index:2147483647;pointer-events:none";
   const cells = [];
   for (let i = 0; i < {CELLS}; i++) {
     const c = document.createElement("div");
-    c.style.cssText = "width:{CELL}px;height:1px;background:" + (i === {CELLS} - 1 ? "#000" : "#fff");
+    c.style.cssText = "width:{CELL}px;height:{ROW}px;background:" + (i === {CELLS} - 1 ? "#000" : "#fff");
     row.appendChild(c);
     cells.push(c);
   }
@@ -35,8 +35,15 @@ const MARKER_SCRIPT: &str = r##"(() => {
 })();"##;
 
 /// The script to run once the page has loaded, for a video `height` px tall.
+#[cfg(test)]
 pub(crate) fn marker_script(height: u32) -> String {
-    MARKER_SCRIPT.replace("{H}", &height.to_string()).replace("{CELLS}", &(MARKER_BITS + 2).to_string()).replace("{CELL}", &MARKER_CELL.to_string()).replace("{BITS}", &MARKER_BITS.to_string())
+    marker_script_at(f64::from(height), 1, MARKER_CELL as u32)
+}
+
+/// The marker script with the row at `top` CSS px, `row` CSS px tall, with cells `cell` CSS px
+/// wide (taller and wider when the page is zoomed below 1, see `Geometry`).
+pub(crate) fn marker_script_at(top: f64, row: u32, cell: u32) -> String {
+    MARKER_SCRIPT.replace("{H}", &top.to_string()).replace("{ROW}", &row.to_string()).replace("{CELLS}", &(MARKER_BITS + 2).to_string()).replace("{CELL}", &cell.to_string()).replace("{BITS}", &MARKER_BITS.to_string())
 }
 
 /// Logged when the page has drawn frame `n` into the DOM (and its marker): the engine asks
@@ -70,11 +77,17 @@ pub(crate) fn frame_script(n: u32) -> String {
 /// wide with `height` px of video above the marker row, which is `scale` px tall (a device scale
 /// factor of `scale` paints each CSS px as `scale` x `scale` px, so the marker's 4 x 1 CSS px
 /// cells are `4 * scale` x `scale`).
+#[cfg(test)]
 pub(crate) fn read_marker(pixels: &[u8], width: usize, height: usize, scale: usize) -> Option<u32> {
-    let y = height + scale / 2;
+    read_marker_at(pixels, width, height + scale / 2, (MARKER_CELL * scale) as f64)
+}
+
+/// The marker read from device px row `y`, with cells `cell_px` device px wide (a fraction when
+/// painted small): each cell is read at the px around its middle.
+pub(crate) fn read_marker_at(pixels: &[u8], width: usize, y: usize, cell_px: f64) -> Option<u32> {
     let row = &pixels[y * width * 4..(y + 1) * width * 4];
     let cell = |i: usize| -> Option<bool> {
-        let at = (i * MARKER_CELL + MARKER_CELL / 2) * scale * 4;
+        let at = (((i as f64 + 0.5) * cell_px).floor() as usize) * 4;
         match row[at..at + 4] {
             [b, g, r, 255] if b < 16 && g < 16 && r < 16 => Some(false),
             [b, g, r, 255] if b > 239 && g > 239 && r > 239 => Some(true),

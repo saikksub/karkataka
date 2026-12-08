@@ -24,11 +24,27 @@ pub fn add_audio(video: &Path, clips: &[Clip]) -> Result<(), String> {
     mux(&crate::encode::ffmpeg(), video, clips)
 }
 
+/// From this many clips on, the mix is made in time windows (`mux_windowed`).
+const WINDOWED_FROM: usize = 64;
+/// Length of one window, in seconds.
+const WINDOW_SECS: f64 = 30.0;
+/// Sample rate of the windowed mix.
+const RATE: f64 = 48000.0;
+
 /// `add_audio` with `ffmpeg` as the program to run, so tests can make it fail.
 fn mux(ffmpeg: &Path, video: &Path, clips: &[Clip]) -> Result<(), String> {
     if clips.is_empty() {
         return Ok(());
     }
+    if clips.len() >= WINDOWED_FROM {
+        return mux_windowed(ffmpeg, video, clips, WINDOW_SECS);
+    }
+    mux_single(ffmpeg, video, clips)
+}
+
+/// Mix every clip in one ffmpeg pass. Each clip is delayed to its start with silence, so a clip at
+/// minute 40 is a 40-minute stream: fine for a few clips, very slow for hundreds in a long video.
+fn mux_single(ffmpeg: &Path, video: &Path, clips: &[Clip]) -> Result<(), String> {
     let name = video.file_name().unwrap_or_default().to_string_lossy();
     // A sibling, so the rename stays on one filesystem; it keeps the extension, which ffmpeg reads.
     let tmp = video.with_file_name(format!(".mux-{name}"));
@@ -44,6 +60,106 @@ fn mux(ffmpeg: &Path, video: &Path, clips: &[Clip]) -> Result<(), String> {
         return Err(format!("ffmpeg could not add the audio: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
     std::fs::rename(&tmp, video).map_err(|e| format!("cannot replace {}: {e}", video.display()))
+}
+
+/// Seconds to a sample count at `RATE`. Every cut uses this one rounding, so a clip split between
+/// two windows continues on the very next sample.
+fn samples(secs: f64) -> u64 {
+    (secs.max(0.0) * RATE).round() as u64
+}
+
+/// Mix in windows of `window` seconds, several at a time, then join them. A window only holds the
+/// clips that sound in it, each delayed from the window's start, so the work grows with the video's
+/// length, not with its length times its number of clips. Windows are 48 kHz stereo float WAVs
+/// (no clipping between the steps), cut on exact sample counts, and joined end to end.
+fn mux_windowed(ffmpeg: &Path, video: &Path, clips: &[Clip], window: f64) -> Result<(), String> {
+    let name = video.file_name().unwrap_or_default().to_string_lossy();
+    let dir = video.with_file_name(format!(".mix-{name}"));
+    let tmp = video.with_file_name(format!(".mux-{name}"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let result = (|| {
+        let total = clips.iter().map(|c| samples(c.at + c.duration)).max().unwrap_or(0).max(1);
+        let step = samples(window).max(1);
+        let count = total.div_ceil(step);
+        let parts: Vec<std::path::PathBuf> = (0..count).map(|k| dir.join(format!("{k:06}.wav"))).collect();
+        let next = std::sync::atomic::AtomicU64::new(0);
+        let failed = std::sync::Mutex::new(None::<String>);
+        let threads = std::thread::available_parallelism().map_or(2, |n| n.get() as u64).min(count);
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if k >= count || failed.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let from = k * step;
+                    if let Err(e) = mix_window(ffmpeg, clips, from, (from + step).min(total), &parts[k as usize]) {
+                        failed.lock().unwrap().get_or_insert(e);
+                    }
+                });
+            }
+        });
+        if let Some(e) = failed.into_inner().unwrap() {
+            return Err(e);
+        }
+        let list = dir.join("parts.txt");
+        let text: String = parts.iter().map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''"))).collect();
+        std::fs::write(&list, text).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
+        let output = Command::new(ffmpeg)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(video)
+            .args(["-f", "concat", "-safe", "0", "-i"])
+            .arg(&list)
+            .args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k"])
+            .arg(&tmp)
+            .output()
+            .map_err(|e| format!("cannot start ffmpeg ({e}); install it and put it on PATH"))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("ffmpeg could not add the audio: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        std::fs::rename(&tmp, video).map_err(|e| format!("cannot replace {}: {e}", video.display()))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// Mix samples `[from, to)` of the video into `out`: silence of exactly that length, plus the part of
+/// each clip that sounds in it.
+fn mix_window(ffmpeg: &Path, clips: &[Clip], from: u64, to: u64, out: &Path) -> Result<(), String> {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]);
+    let mut graph = format!("[0:a]atrim=end_sample={}[base];", to - from);
+    let mut inputs = String::from("[base]");
+    let mut n = 0;
+    for c in clips {
+        let (start, stop) = (samples(c.at), samples(c.at + c.duration));
+        if stop <= from || start >= to {
+            continue;
+        }
+        let (a, b) = (start.max(from), stop.min(to));
+        // Positions in the clip's own samples, counted from the start of its source.
+        let first = samples(c.skip) + (a - start);
+        let last = first + (b - a);
+        cmd.args(["-i", &c.src]);
+        n += 1;
+        graph += &format!(
+            "[{n}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=start_sample={first}:end_sample={last},asetpts=PTS-STARTPTS,volume={},adelay=delays={}S:all=1[c{n}];",
+            c.volume,
+            a - from,
+        );
+        inputs += &format!("[c{n}]");
+    }
+    graph += &format!("{inputs}amix=inputs={}:normalize=0:duration=first,asetpts=N/SR/TB[mix]", n + 1);
+    let output = cmd
+        .args(["-filter_complex", &graph, "-map", "[mix]", "-c:a", "pcm_f32le"])
+        .arg(out)
+        .output()
+        .map_err(|e| format!("cannot start ffmpeg ({e}); install it and put it on PATH"))?;
+    if !output.status.success() {
+        return Err(format!("ffmpeg could not add the audio: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(())
 }
 
 /// Input `i + 1` is clip `i` (input 0 is the video): cut, set its volume, delay it to its start,
@@ -184,6 +300,48 @@ mod tests {
         std::fs::remove_file(beep).unwrap();
     }
 
+    /// The audio track decoded as mono f32 samples at 48 kHz.
+    fn pcm(path: &Path) -> Vec<f32> {
+        let out = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(path)
+            .args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    }
+
+    #[test]
+    fn windowed_mix_matches_one_pass() {
+        let (one, win, tone, beep) = (tmp("one.mp4"), tmp("win.mp4"), tmp("wtone.wav"), tmp("wbeep.wav"));
+        lavfi("testsrc=size=64x64:rate=30:duration=5", &one);
+        std::fs::copy(&one, &win).unwrap();
+        lavfi("sine=frequency=330:duration=2,aformat=channel_layouts=mono", &tone);
+        lavfi("sine=frequency=880:duration=0.3", &beep);
+        let (t, b) = (tone.to_string_lossy(), beep.to_string_lossy());
+        // Clips that cross the 1 s window edges, one with a skip, overlapping, at different volumes.
+        let clips = [
+            clip(&t, 0.3, 0.0, 1.5, 0.8),
+            clip(&b, 0.9, 0.0, 0.3, 0.5),
+            clip(&t, 1.95, 0.4, 1.2, 1.0),
+            clip(&b, 2.99, 0.05, 0.2, 0.7),
+            clip(&t, 3.2, 0.0, 1.3, 0.3),
+        ];
+        mux_single(Path::new("ffmpeg"), &one, &clips).unwrap();
+        mux_windowed(Path::new("ffmpeg"), &win, &clips, 1.0).unwrap();
+        let (a, b) = (pcm(&one), pcm(&win));
+        assert!((a.len() as i64 - b.len() as i64).abs() < 2048, "{} vs {} samples", a.len(), b.len());
+        // Same sound to within AAC noise: the error is far below the signal.
+        let n = a.len().min(b.len());
+        let err: f64 = (0..n).map(|i| f64::from(a[i] - b[i]).powi(2)).sum::<f64>() / n as f64;
+        let sig: f64 = (0..n).map(|i| f64::from(a[i]).powi(2)).sum::<f64>() / n as f64;
+        assert!(10.0 * (sig / err).log10() > 30.0, "signal to error {} dB", 10.0 * (sig / err).log10());
+        assert!(!win.with_file_name(format!(".mix-{}", win.file_name().unwrap().to_string_lossy())).exists());
+        for f in [one, win, tone, beep] {
+            std::fs::remove_file(f).unwrap();
+        }
+    }
+
     #[test]
     fn reports_ffmpeg_failures_and_leaves_the_video() {
         let video = tmp("keep.mp4");
@@ -204,4 +362,29 @@ mod tests {
         let error = mux(Path::new("true"), &tmp("never.mp4"), &clips).unwrap_err();
         assert!(error.starts_with("cannot replace"), "{error}");
     }
+}
+
+/// Time a mix of a clip list: `KARKA_BENCH_CLIPS` is a file of `src<TAB>at<TAB>skip<TAB>duration<TAB>volume`
+/// lines, `KARKA_BENCH_VIDEO` the video to add them to, `KARKA_BENCH_SINGLE=1` for the one-pass mix.
+/// `cargo test --release -p karka --lib bench_mix -- --ignored --nocapture`
+#[cfg(test)]
+#[test]
+#[ignore]
+fn bench_mix() {
+    let list = std::fs::read_to_string(std::env::var("KARKA_BENCH_CLIPS").unwrap()).unwrap();
+    let clips: Vec<Clip> = list
+        .lines()
+        .map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            Clip { src: f[0].into(), at: f[1].parse().unwrap(), skip: f[2].parse().unwrap(), duration: f[3].parse().unwrap(), volume: f[4].parse().unwrap() }
+        })
+        .collect();
+    let video = std::path::PathBuf::from(std::env::var("KARKA_BENCH_VIDEO").unwrap());
+    let started = std::time::Instant::now();
+    if std::env::var("KARKA_BENCH_SINGLE").is_ok() {
+        mux_single(&crate::encode::ffmpeg(), &video, &clips).unwrap();
+    } else {
+        mux_windowed(&crate::encode::ffmpeg(), &video, &clips, WINDOW_SECS).unwrap();
+    }
+    eprintln!("{} clips mixed in {:.1} s", clips.len(), started.elapsed().as_secs_f64());
 }

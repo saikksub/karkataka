@@ -97,7 +97,8 @@ fn spawn_worker(exe: &Path, job: &Job, worker: u32, workers: u32) -> Result<(Chi
     }
 
     let mut stdout = BufReader::new(stdout);
-    let len = (job.width * job.scale * job.height * job.scale * 4) as usize;
+    let g = super::Geometry::new(job.width, job.height, job.scale);
+    let len = g.width * g.height * 4;
     let (tx, rx) = sync_channel(2);
     std::thread::spawn(move || {
         // End of stream (worker done or dead) ends the channel; collect reports it if early.
@@ -143,10 +144,13 @@ pub(crate) fn run_worker() -> i32 {
     let mut header = String::new();
     let mut url = String::new();
     let parsed = stdin.read_line(&mut header).and_then(|_| stdin.read_to_string(&mut url));
-    let fields: Vec<u32> = header.split_whitespace().filter_map(|f| f.parse().ok()).collect();
+    // Six whole numbers, then the scale (a fraction when painted small).
+    let words: Vec<&str> = header.split_whitespace().collect();
+    let fields: Vec<u32> = words.iter().take(6).filter_map(|f| f.parse().ok()).collect();
+    let scale: Option<f64> = words.get(6).and_then(|f| f.parse().ok());
     let mut out = BufWriter::new(std::io::stdout());
-    let result = match (parsed, fields.as_slice()) {
-        (Ok(_), &[width, height, frames, first, step, gpu, scale]) => {
+    let result = match (parsed, fields.as_slice(), scale) {
+        (Ok(_), &[width, height, frames, first, step, gpu], Some(scale)) if words.len() == 7 => {
             // Every worker's page would make the same report: only the first worker asks for it.
             let job = Job { url: &url, width, height, frames, workers: 1, gpu: gpu == 1, scale, report: first == 0 };
             browser::render_in_process(&job, first, step, |n, pixels| {
@@ -178,7 +182,7 @@ mod tests {
     }
 
     fn job(url: &str) -> Job<'_> {
-        Job { url, width: 3, height: 1, frames: 1, workers: 2, gpu: true, scale: 1, report: true }
+        Job { url, width: 3, height: 1, frames: 1, workers: 2, gpu: true, scale: 1.0, report: true }
     }
 
     #[test]

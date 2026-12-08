@@ -244,6 +244,10 @@ struct EngineArgs {
     /// Paint on the CPU instead of the GPU
     #[arg(long)]
     software: bool,
+    /// With a --scale below 1 (from 0.25), paint at that small size instead of at 1x and shrinking:
+    /// faster previews (0.4444 gives 852x480 from 1080p). 1 and up are unchanged
+    #[arg(long)]
+    small_paint: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -336,13 +340,13 @@ fn run(command: Command) -> Result<Value, Failure> {
             let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
             let page = page.page(&target)?;
             let (workers, why) = engine.workers(page.frames)?;
-            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: !engine.software, scale })?)
+            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: !engine.software, scale, small_paint: engine.small_paint })?)
         }
         Command::Render { target, out, progress, scale, page, engine } => {
             page.none_for_project()?;
             types::ensure(&crate::project::page::locate(&target).1)?;
             let workers = |frames| engine.workers(frames);
-            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: !engine.software, scale })
+            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: !engine.software, scale, small_paint: engine.small_paint })
         }
         Command::Studio { project, port } => {
             types::ensure(&crate::project::page::locate(&project).1)?;

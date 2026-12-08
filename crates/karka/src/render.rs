@@ -28,6 +28,8 @@ pub struct Options<'a> {
     pub gpu: bool,
     /// The video's size as a multiple of the page's (see `Scaling`).
     pub scale: f64,
+    /// Below 1, paint at the small size itself rather than at 1x and shrink (see `Scaling::small`).
+    pub small_paint: bool,
 }
 
 /// The smallest and largest `--scale`.
@@ -38,8 +40,9 @@ pub const SCALES: std::ops::RangeInclusive<f64> = 0.1..=crate::engine::MAX_SCALE
 /// scale is not whole (0.5, 1.5) that picture is then resized to the size asked for.
 #[derive(Debug, PartialEq)]
 pub struct Scaling {
-    /// Pixels the browser paints per CSS pixel: the scale rounded up.
-    pub device: u32,
+    /// Pixels the browser paints per CSS pixel: the scale rounded up, or (painted small) the
+    /// scale itself, below 1.
+    pub device: f64,
     /// The output size.
     pub width: u32,
     pub height: u32,
@@ -51,12 +54,29 @@ impl Scaling {
             return Err(format!("--scale must be from {} to {} (got {scale})", SCALES.start(), SCALES.end()));
         }
         let size = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
-        Ok(Scaling { device: scale.ceil() as u32, width: size(width), height: size(height) })
+        Ok(Scaling { device: scale.ceil(), width: size(width), height: size(height) })
+    }
+
+    /// `--small-paint`: a scale below 1 painted at its own size, so the browser draws only those
+    /// pixels (faster previews; text a little softer than painting at 1x and shrinking). Each side
+    /// is rounded down to even (see `engine::small_size`). Scales of 1 and up are as in `new`.
+    pub fn small(width: u32, height: u32, scale: f64) -> Result<Scaling, String> {
+        if !(1.0..).contains(&scale) && !(crate::engine::MIN_SMALL_SCALE..1.0).contains(&scale) {
+            return Err(format!("--small-paint needs a --scale from {} to below 1 (got {scale})", crate::engine::MIN_SMALL_SCALE));
+        }
+        if scale >= 1.0 {
+            return Scaling::new(width, height, scale);
+        }
+        let (w, h) = crate::engine::small_size(width, height, scale);
+        Ok(Scaling { device: scale, width: w, height: h })
     }
 
     /// Size of what the browser paints.
     pub fn painted(&self, width: u32, height: u32) -> (u32, u32) {
-        (width * self.device, height * self.device)
+        if self.device < 1.0 {
+            return (self.width, self.height);
+        }
+        (width * self.device as u32, height * self.device as u32)
     }
 
     /// Does the painted picture need resizing to the output size?
@@ -106,7 +126,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     if page.width % 2 == 1 || page.height % 2 == 1 {
         return Err(format!("video width and height must be even (got {}x{})", page.width, page.height));
     }
-    let scaling = Scaling::new(page.width, page.height, opts.scale)?;
+    let scaling = if opts.small_paint { Scaling::small(page.width, page.height, opts.scale)? } else { Scaling::new(page.width, page.height, opts.scale)? };
     if scaling.width % 2 == 1 || scaling.height % 2 == 1 {
         return Err(format!("video width and height must be even (--scale {} makes it {}x{})", opts.scale, scaling.width, scaling.height));
     }
@@ -310,16 +330,29 @@ fn injects_props_as_config() {
 #[test]
 fn scaling_paints_at_a_whole_factor_and_resizes_the_rest() {
     let s = |scale| Scaling::new(1080, 1920, scale).unwrap();
-    assert_eq!(s(1.0), Scaling { device: 1, width: 1080, height: 1920 });
-    assert_eq!(s(2.0), Scaling { device: 2, width: 2160, height: 3840 });
+    assert_eq!(s(1.0), Scaling { device: 1.0, width: 1080, height: 1920 });
+    assert_eq!(s(2.0), Scaling { device: 2.0, width: 2160, height: 3840 });
     // A half-size preview is painted at 1x and shrunk; 1.5x is painted at 2x and shrunk.
-    assert_eq!(s(0.5), Scaling { device: 1, width: 540, height: 960 });
-    assert_eq!(s(1.5), Scaling { device: 2, width: 1620, height: 2880 });
+    assert_eq!(s(0.5), Scaling { device: 1.0, width: 540, height: 960 });
+    assert_eq!(s(1.5), Scaling { device: 2.0, width: 1620, height: 2880 });
     assert!(!s(2.0).resizes(1080, 1920) && s(0.5).resizes(1080, 1920) && s(1.5).resizes(1080, 1920));
     assert_eq!(s(2.0).painted(1080, 1920), (2160, 3840));
     assert!(Scaling::new(1080, 1920, 0.0).unwrap_err().contains("from 0.1 to 4"));
     assert!(Scaling::new(1080, 1920, 4.5).is_err());
     assert!(Scaling::new(1080, 1920, f64::NAN).is_err());
+}
+
+#[test]
+fn small_paint_paints_at_the_small_size() {
+    // 480p from 1080p: painted at 852x480 itself, nothing to resize.
+    let s = Scaling::small(1920, 1080, 0.4444).unwrap();
+    assert_eq!((s.width, s.height), (852, 480));
+    assert_eq!(s.painted(1920, 1080), (852, 480));
+    assert!(!s.resizes(1920, 1080));
+    // 1x and up are exactly as without it.
+    assert_eq!(Scaling::small(1920, 1080, 1.0).unwrap(), Scaling::new(1920, 1080, 1.0).unwrap());
+    assert_eq!(Scaling::small(1920, 1080, 2.0).unwrap(), Scaling::new(1920, 1080, 2.0).unwrap());
+    assert!(Scaling::small(1920, 1080, 0.2).unwrap_err().contains("--small-paint"));
 }
 
 #[test]

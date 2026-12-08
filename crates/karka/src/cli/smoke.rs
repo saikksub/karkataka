@@ -48,7 +48,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
         frames: opts.frames,
         workers: opts.workers,
         gpu: opts.gpu,
-        scale: 1,
+        scale: 1.0,
         report: false,
     };
     crate::engine::render(&job, |n, bgra| {

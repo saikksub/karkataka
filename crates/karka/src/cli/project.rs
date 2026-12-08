@@ -219,6 +219,8 @@ pub struct RenderArgs<'a> {
     pub gpu: bool,
     /// The video's size as a multiple of the project's.
     pub scale: f64,
+    /// Paint a scale below 1 at its own size (see `render::Scaling::small`).
+    pub small_paint: bool,
 }
 
 pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
@@ -226,7 +228,7 @@ pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let (dir, name) = out_dir(path);
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
     let (workers, why) = (args.workers)(prepared.duration as u32)?;
-    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers, workers_why: why, gpu: args.gpu, scale: args.scale }))?)
+    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers, workers_why: why, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint }))?)
 }
 
 #[cfg(test)]
