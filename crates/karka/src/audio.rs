@@ -103,7 +103,7 @@ fn mux_windowed(ffmpeg: &Path, video: &Path, clips: &[Clip], window: f64) -> Res
             return Err(e);
         }
         let list = dir.join("parts.txt");
-        let text: String = parts.iter().map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''"))).collect();
+        let text: String = parts.iter().map(|p| format!("file '{}'\n", p.file_name().unwrap().to_string_lossy().replace('\'', "'\\''"))).collect();
         std::fs::write(&list, text).map_err(|e| format!("cannot write {}: {e}", list.display()))?;
         let output = Command::new(ffmpeg)
             .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
@@ -315,7 +315,9 @@ mod tests {
 
     #[test]
     fn windowed_mix_matches_one_pass() {
-        let (one, win, tone, beep) = (tmp("one.mp4"), tmp("win.mp4"), tmp("wtone.wav"), tmp("wbeep.wav"));
+        // The windowed video uses a relative path, as `karka render --out out/x.mp4` does.
+        let win = PathBuf::from(format!(".karka-media-test-{}-win.mp4", std::process::id()));
+        let (one, tone, beep) = (tmp("one.mp4"), tmp("wtone.wav"), tmp("wbeep.wav"));
         lavfi("testsrc=size=64x64:rate=30:duration=5", &one);
         std::fs::copy(&one, &win).unwrap();
         lavfi("sine=frequency=330:duration=2,aformat=channel_layouts=mono", &tone);
