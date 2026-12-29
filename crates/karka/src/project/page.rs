@@ -136,7 +136,7 @@ fn script_json(value: &Value) -> String {
 }
 
 /// The scene files the project uses: the page compiles them and what they import, nothing else.
-fn scene_files(project: Option<&Value>) -> Vec<String> {
+pub(crate) fn scene_files(project: Option<&Value>) -> Vec<String> {
     project
         .map(|p| super::model::clips(p).filter(|(_, c)| c["type"] == "component").filter_map(|(_, c)| Some(c["module"].as_str()?.strip_prefix("@project/")?.to_string())).collect())
         .unwrap_or_default()
