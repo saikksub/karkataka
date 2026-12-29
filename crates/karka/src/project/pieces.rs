@@ -167,17 +167,25 @@ fn code_of(prepared: &Prepared, file: &str) -> u64 {
     let mentions = |word: &str| code.iter().any(|(_, text)| text.contains(word));
     let packages = (!npm.is_empty()).then_some((&prepared.packages.modules, &prepared.packages.aliases));
     // `config.frames` is the video's length; `window.__karkaProject` is all of it.
-    let length = code.iter().any(|(_, text)| may_read_length(text)).then_some(prepared.duration);
+    let length = may_read_length(&code.iter().map(|(_, text)| *text).collect::<Vec<_>>().join("\n")).then_some(prepared.duration);
     let project = mentions("__karka").then(|| prepared.project.to_string());
     hash((code, packages, length, project))
 }
 
-/// Can this code get at `config.frames`? Any use of `config` but its other fields counts, also one
-/// under another name.
+/// Can this code (all of a scene's files) get at `config.frames`? Any use of `config` but its other
+/// fields counts, also one under another name. A key or a field called `config`, as in
+/// `spring({ config: { damping: 200 } })`, is something else, unless a file imports a whole module:
+/// then `runtime.config` is possible.
 fn may_read_length(code: &str) -> bool {
     static HARMLESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bimport\s*\{[^}]*\}\s*from\b|\bconfig\s*\.\s*(?:fps|width|height|props)\b").expect("a valid pattern"));
+    static OTHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[{,;]\s*config\s*\??\s*:|[\w\])]\s*\??\.\s*config\b").expect("a valid pattern"));
     static RENAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bconfig\s+as\b").expect("a valid pattern"));
-    RENAMED.is_match(code) || HARMLESS.replace_all(code, "").contains("config")
+    static WHOLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\*\s*(?:as\s+[\w$]+\s*)?from\s*["'](?:@karkataka/|[./])|\bimport\s*\(\s*(?:["'`](?:@karkataka/|[./])|[^"'`\s])"#).expect("a valid pattern"));
+    let mut rest = HARMLESS.replace_all(code, "").into_owned();
+    if !WHOLE.is_match(code) {
+        rest = OTHER.replace_all(&rest, "").into_owned();
+    }
+    RENAMED.is_match(code) || rest.contains("config")
 }
 
 /// A file's size and time of change.
@@ -386,8 +394,11 @@ mod tests {
         let (short, long) = (json!([]), json!([text(100, 50, "x")]));
         assert_eq!(look("plain", short.clone()), look("plain", long.clone()));
         assert_ne!(look("config.frames", short.clone()), look("config.frames", long.clone()));
-        for code in ["config.frames", "const { frames } = config;", "config['frames']", "import { config as c } from 'x'; c.frames", "import * as k from 'x'; k.config.frames", "f(config)"] {
+        for code in ["config.frames", "const { frames } = config;", "config['frames']", "import { config as c } from 'x'; c.frames", "import * as k from '@karkataka/runtime'; k.config.frames", "export * from './rt'; k.config.frames", "(await import('./rt')).config.frames", "f(config)", "f({ config })", "f({ ...config })", "f({ a: 1, ...config })", "f({ config: config.frames })", "x ? config : y"] {
             assert!(may_read_length(code), "{code}");
+        }
+        for code in ["spring({ fps, config: { damping: 9 } })", "type O = { frame: number; config?: { damping?: number } }", "o.config ?? {}", "// from an import (`import a from 'x'`)\no.config", "import * as T from 'three'; o?.config", "import { config } from 'x'; config.fps"] {
+            assert!(!may_read_length(code), "{code}");
         }
         assert!(!may_read_length(include_str!("../cli/scene.tsx")) && !may_read_length(include_str!("../cli/scene-phone.tsx")), "the templates");
         assert_ne!(look("window.__karkaProject", long), look("window.__karkaProject", json!([text(100, 50, "y")])));
