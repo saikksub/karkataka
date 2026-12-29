@@ -1,4 +1,4 @@
-import { AssetBase, Audio, interpolate, isReporting, Sequence, useDuration, useFrame, waitFor } from "@karkataka/runtime";
+import { AssetBase, Audio, interpolate, isReporting, MapClip, Sequence, useDuration, useFrame, waitFor } from "@karkataka/runtime";
 import { createRenderEffect, For, Match, Show, Switch, type JSX } from "solid-js";
 import { Dynamic } from "solid-js/web";
 import type { TextStyle } from "./project.ts";
@@ -63,7 +63,9 @@ function Visual(p: { clip: PlayerClip; project: PlayerProject; components: Recor
             return (
               <Show when={module()?.default} fallback={<Missing what={`component ${c().component}`} />}>
                 <AssetBase.Provider value={p.project.base ?? ""}>
-                  <Dynamic component={module()!.default as (props: Record<string, unknown>) => JSX.Element} {...(c().props ?? {})} />
+                  <MapClip id={c().id}>
+                    <Dynamic component={module()!.default as (props: Record<string, unknown>) => JSX.Element} {...(c().props ?? {})} />
+                  </MapClip>
                 </AssetBase.Provider>
               </Show>
             );

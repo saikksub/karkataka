@@ -1,6 +1,9 @@
 import { createContext, createSignal, Show, useContext, type Accessor, type JSX } from "solid-js";
+import { clock, heard, mapped } from "./map.ts";
 
 export { interpolate, spring, type InterpolateOptions, type SpringOptions } from "./math.ts";
+/** For the project player. */
+export { MapClip } from "./map.ts";
 
 export interface Config {
   /** From `karka render --props '<json>'`. */
@@ -36,6 +39,8 @@ declare global {
     __karkaScene?: { defaults: object; schema?: PropsSchema };
     __setFrame?: (n: number) => unknown;
     __karkaReport?: () => string;
+    /** For `karka map`: what each project file imports of the project (see the compiler's boot). */
+    __karkaUses?: Record<string, string[]>;
   }
 }
 
@@ -77,6 +82,7 @@ export function isReporting(): boolean {
 // The engine calls this for each frame. Solid updates the DOM synchronously; then wait for anything
 // the frame asked to wait for.
 window.__setFrame = (n) => {
+  clock.now = n;
   setFrame(n);
   if (pending.length === 0) return;
   const waits = pending;
@@ -146,6 +152,7 @@ export function Audio(props: { src: string; start?: number; trim?: [number, numb
   const to = Math.min(span.end, until === undefined ? Infinity : from + until - skip);
   const clip: AudioClip = { src, from, to: Number.isFinite(to) ? to : null, skip, volume: props.volume ?? 1 };
   clips.set(JSON.stringify(clip), clip);
+  if (window.__karkaMap) heard(props.src, from);
   return null;
 }
 
@@ -154,13 +161,17 @@ export function Audio(props: { src: string; start?: number; trim?: [number, numb
 window.__karkaReport = () => {
   reporting = true;
   try {
-    for (let n = 0; n < config.frames; n++) setFrame(n);
+    for (let n = 0; n < config.frames; n++) {
+      clock.now = n;
+      setFrame(n);
+    }
   } finally {
     reporting = false;
     pending = [];
   }
+  const map = window.__karkaMap && mapped(config.frames, window.__karkaMap);
   setFrame(0);
-  return JSON.stringify({ audio: [...clips.values()] });
+  return JSON.stringify({ audio: [...clips.values()], map, uses: window.__karkaUses });
 };
 
 /** For 9:16 phone video: the Instagram Reels safe zone (top 250, right 200, bottom 440, left 96 on 1080x1920, scaled to the frame's width). Everything the viewer must read goes inside; only full-bleed backgrounds go outside. */

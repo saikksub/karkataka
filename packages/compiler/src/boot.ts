@@ -25,6 +25,9 @@ declare global {
     __karkaReady?: Promise<void>;
     __karkaBooted?: () => void;
     __karkaFailed?: (error: unknown) => void;
+    /** Set by `karka map` (see the runtime's map.ts). */
+    __karkaMap?: Record<string, [from: number, to: number]>;
+    __karkaUses?: Record<string, string[]>;
   }
 }
 
@@ -52,7 +55,10 @@ export function boot(options: Boot): void {
       if (key(path) in imports) continue;
       if (!files.has(path)) throw new Error(`scene file not found: ${path}`);
       const deps = new Set<string>();
-      imports[key(path)] = url(compile(path, options.sources[path], files, assets, deps, packages));
+      const own = new Set<string>();
+      imports[key(path)] = url(compile(path, options.sources[path], files, own, deps, packages, !!window.__karkaMap));
+      for (const asset of own) assets.add(asset);
+      if (window.__karkaMap) (window.__karkaUses ??= {})[path] = [...deps, ...own];
       queue.push(...deps);
     }
     for (const path of assets) imports[key(path)] = url(`export default ${JSON.stringify(options.base + path)};`);

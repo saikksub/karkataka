@@ -9,7 +9,7 @@ description: Change karka itself (the Rust crate, CEF engine, runtime, compiler,
 
 - `crates/karka/src/`: `cli/` (commands, `new.rs`, plus scene templates `scene.tsx` and `scene-phone.tsx`), `project/` (project.json model; edits in `ops.rs` and `timeline.rs`; `cli/edit.rs` is their JSON API, used by every edit command), `engine/` (CEF off-screen render; `browser.rs` paints, `probe.rs` picks the worker count).
 - `crates/karka/assets/`: the built JS the binary carries. It is generated, so never edit it by hand.
-- `packages/`: `runtime` (the `@karkataka/runtime` scene API), `compiler` (Babel + Solid, in-browser), `player`, `studio`.
+- `packages/`: `runtime` (the `@karkataka/runtime` scene API; `map.ts` is for `karka map` only), `compiler` (Babel + Solid, in-browser), `player`, `studio`.
 - `next-action-item.md`: exactly one next action, then TBD, Blocked and Cancelled. Keep it current.
 
 ## After a change
@@ -25,7 +25,7 @@ Run the slower checks only when the change touches the engine or rendering:
 ```bash
 cargo run -p karka --bin bundle-karka -- --release     # rebuild target/bundle/karka.app (deletes the old one first)
 MODES="gpu software" FRAMES=60 tests/scenes/run.sh <scene>   # quick; the full run is ~5 min
-tests/examples/edit.sh; tests/examples/timeline.sh; tests/examples/c-quiz.sh; tests/examples/reuse.sh   # end to end, ~2 min
+tests/examples/edit.sh; tests/examples/timeline.sh; tests/examples/c-quiz.sh; tests/examples/reuse.sh; tests/examples/map.sh   # end to end, ~2 min
 ```
 
 `render` reuses pieces of earlier renders. What a frame depends on is listed in `project/pieces.rs` (`looks`): when the player (`packages/player`) draws something new, or draws it from somewhere new, add it there, or old frames stay in the video. `reuse.sh` checks it.

@@ -50,9 +50,10 @@ export function resolve(spec: string, from: string, files: Set<string>, packages
 /**
  * Compile one project file to an ES module. `files` lists the project's code files; code files it
  * imports are added to `deps`, asset paths to `assets`. `packages` are the npm packages the page
- * has (see resolve).
+ * has (see resolve). `map`: for `karka map`, so the page can tell when each component shows (see the
+ * runtime's map.ts).
  */
-export function compile(path: string, source: string, files: Set<string>, assets: Set<string>, deps = new Set<string>(), packages = new Set<string>()): string {
+export function compile(path: string, source: string, files: Set<string>, assets: Set<string>, deps = new Set<string>(), packages = new Set<string>(), map = false): string {
   if (path.endsWith(".json")) {
     try {
       return `export default ${JSON.stringify(JSON.parse(source))};`;
@@ -70,8 +71,21 @@ export function compile(path: string, source: string, files: Set<string>, assets
   const sourceOf = (p: Source) => {
     if (p.node.source) p.node.source.value = rewrite(p.node.source.value);
   };
+  // Components are top-level names with a capital letter (the page skips those that are not functions).
+  const named: string[] = [];
+  type Named = { type: string; id?: { name?: string } | null; loc?: { start: { line: number } } | null; declarations?: Named[]; declaration?: Named | null };
+  const note = (n: Named): void => {
+    for (const d of n.declarations ?? (n.declaration ? [n.declaration] : [])) note(d);
+    const name = n.id?.name;
+    if (name && /^[A-Z]/.test(name) && /^(FunctionDeclaration|VariableDeclarator)$/.test(n.type)) {
+      named.push(`window.__karkaPart.at(${name}, ${JSON.stringify(name)}, ${JSON.stringify(path)}, ${n.loc?.start.line ?? 0});`);
+    }
+  };
   const imports = () => ({
     visitor: {
+      Program(p: { node: { body: Named[] } }) {
+        if (map) p.node.body.forEach(note);
+      },
       ImportDeclaration: sourceOf,
       ExportNamedDeclaration: sourceOf,
       ExportAllDeclaration: sourceOf,
@@ -88,7 +102,9 @@ export function compile(path: string, source: string, files: Set<string>, assets
       presets: ["typescript", [solid, { generate: "dom" }]],
       plugins: [imports as never],
     });
-    return result?.code ?? "";
+    const code = result?.code ?? "";
+    if (!map) return code;
+    return [code.replace(/import \{ createComponent as (\S+) \} from "solid-js\/web";/, "const $1 = (...a) => window.__karkaPart.make(...a);"), ...named].join("\n");
   } catch (e) {
     if (e instanceof CompileError) throw e;
     // Babel's message starts with the file name and has a code frame; keep it as it is.

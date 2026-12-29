@@ -6,7 +6,7 @@
 
 Use karka's edit commands. Do not write `project.json` by hand, cut media with FFmpeg, or start a new project to change an old one: karka checks each edit, can undo it, and then renders only what changed.
 
-1. **Look:** `karka timeline <project> --json` (clips and gaps; `--at <frame>` for one moment). `karka fields --json` lists every clip field and every edit with its arguments.
+1. **Look:** `karka timeline <project> --json` (clips and gaps; `--at <frame>` for one moment). `karka map <project> --json` shows what is inside each scene: its components, their frames, and the file and line of each, so you can go straight to the code of a moment (`--at <frame>`). `karka fields --json` lists every clip field and every edit with its arguments.
 2. **Edit:** `karka edit <project> --json '[...]'` takes several edits, all or nothing. One `karka undo <project>` takes the whole list back. Each edit is also a command of its own (`karka split`, `karka trim`, ...).
 3. **Check:** `karka still <project> --frame <n>` makes one frame as a PNG. Look at it before rendering.
 4. **Render:** `karka render <project> --json`.

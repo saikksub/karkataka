@@ -209,6 +209,7 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 | `add <project> --track <id> [--mode insert\|overwrite] [--all] type=<type> key=value...` | A new clip. With no `start`, it goes after the track's last clip. A video or audio clip with no `duration` gets the rest of the file. |
 | `set <project> <clip\|track\|project> key=value...` | Change fields. Objects (`style`, `box`, `props`) are merged; `key=null` removes a field. |
 | `timeline <project> [--at <frame>]` | Each track's clips and gaps in order, or only what plays at a frame. |
+| `map <project> [--at <frame>] [--depth 1]` | The timeline with what is inside each scene. See [What is inside a scene](#what-is-inside-a-scene). |
 | `move`, `trim`, `split`, `join`, `remove` and the rest | See [Editing the timeline](#editing-the-timeline). |
 | `edit <project> '<json>'` | Any edits as JSON, one or a list, all or nothing. `-` reads them from stdin. |
 | `undo <project>`, `redo <project>` | Walk back and forth through the last 50 changes, whether the CLI, an agent or the Studio made them. |
@@ -225,6 +226,25 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - **Files a scene loads:** karka does not know which ones a scene uses, so a changed or deleted file in the project folder draws every scene again. A new file does not. Nor do notes and programs (`.md`, `.txt`, `.c`, `.h`, `.cpp`, `.py`, `.sh`, `.mjs`, `.csv`), unless the video's scenes load the file by name or make names with its extension (`` `notes/${id}.txt` ``).
 - **`--fresh`** draws every frame again. Use it when a scene shows something karka cannot see change: a page or picture from the web, a file outside the project folder, a system font, a `.json` file it fetches instead of importing, or a file that was missing in the last render.
 - It works with H.264 and H.265 encoders; others draw every frame each time. Old pieces are deleted when they pass 4 GB. Deleting `.karka/pieces/` is always safe.
+
+### What is inside a scene
+
+`karka timeline` shows a scene as one block. `karka map` looks inside: it goes through every frame without painting it (a few seconds) and lists the scene's components, the frames each is on screen, and the file and line of its code.
+
+```
+10403 frames, 2:53.4 at 60 fps
+
+                0:00.0               1:26.7               2:53.4
+V1 component-1  ████████████████████████████████████████████████    0-10403  scenes/Circuits.tsx
+  Hook          ███·············································      0-646  scenes/Circuits.tsx:17
+  Welcome       ··████··········································   646-1158  scenes/Circuits.tsx:35
+  Outro         ··············································██  10130-10403  lib/Outro.tsx:8
+```
+
+With `--json`, each scene clip of the timeline has `parts` (`{name, start, end, file, line}`, in the video's frames, `end` not included; `frames` lists the ranges of a part that goes away and comes back), `sounds` (`{src, start}`) and `files`, every project file the scene is made of. `--at <frame>` gives only what is on screen then, and the last sound to have started. `--depth 2` adds the components inside those, and so on.
+
+- **What is listed:** components defined at the top level of the project's files, used as `<Name />`. Nothing has to be marked, so give each screen of a scene a component with a name that says what it is.
+- **What is left out:** a part that is there exactly as long as what it is in (a wrapper, a background), and one that draws nothing. A part that is only transparent or outside the picture counts as on screen.
 
 **GPU or CPU painting.** Neither is faster everywhere: the GPU wins on 3D transforms and filters, the CPU on most other scenes. So `render` picks for each video. For a video of 600 frames or more, it first paints 40 frames from the middle with each (about 3 s), and renders with the faster. Shorter videos paint on the GPU, because the trial would cost more than it saves. The result's `gpu_why` says what happened. While parts of a project's video are reused, the new parts are painted the way those were. `--gpu` or `--software` skips the trial; `still` and `smoke` use the GPU unless given `--software`. `render` and `smoke` also take:
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
@@ -374,13 +394,14 @@ scripts/coverage.sh --html   # also writes target/coverage/html/index.html
 
 It runs the unit tests, real renders in every mode, and every error path it can trigger (bad options, missing or failing ffmpeg, broken pages, a damaged CEF framework, workers that fail), using an instrumented build in `target/coverage`, so your normal build and app are not touched. It fails unless every line ran at least once (in a unit test or a real run) and every function ran, closures included. The real runs cover projects (every command, a scene that does not compile, a project with problems) and a `karka studio` session.
 
-**5. End-to-end tests** (about two minutes). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time. `timeline.sh` checks the timeline edits. `reuse.sh` edits a project step by step, and checks that each render draws only what changed and is, pixel by pixel, the video a render from nothing makes.
+**5. End-to-end tests** (about two minutes). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time. `timeline.sh` checks the timeline edits. `reuse.sh` edits a project step by step, and checks that each render draws only what changed and is, pixel by pixel, the video a render from nothing makes. `map.sh` checks `karka map` against the pictures.
 
 ```bash
 tests/examples/edit.sh
 tests/examples/c-quiz.sh
 tests/examples/timeline.sh
 tests/examples/reuse.sh
+tests/examples/map.sh
 ```
 
 To add a scene, add `tests/scenes/<name>.html`. It defines `window.scene = (n) => { ... }`, which draws frame `n` into `#stage` (it may return a promise), and calls `fail("why")` if it cannot run. The harness (`_head.html`, `_tail.html`) adds the frame-number cells.
@@ -475,7 +496,7 @@ examples/
   edit/                    A 16:9 edit: footage, logo, title, music (make-media.sh makes the media)
   c-quiz/                  A 9:16 quiz short: one scene clip (scenes/Quiz.tsx)
 tests/scenes/            Animation pages rendered in every mode
-tests/examples/          End-to-end tests: edit.sh (an agent's workflow), timeline.sh, reuse.sh and c-quiz.sh
+tests/examples/          End-to-end tests: edit.sh (an agent's workflow), timeline.sh, reuse.sh, map.sh and c-quiz.sh
 bench/                   Benchmark against Remotion
 scripts/                 install.sh, fetch-cef.sh, coverage.sh
 next-action-item.md      What we are doing next, and what is blocked

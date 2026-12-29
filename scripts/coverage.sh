@@ -148,6 +148,8 @@ ok k remove "$P" color-1
 ok k show "$P"
 ok k validate "$P"
 ok k fields
+ok k map "$P" --depth 2
+"$KARKA" map "$P" --at 0 >/dev/null
 ok k fields video
 ok k probe "$P/media/clip.mp4" --fps 10
 ok k probe "$P/media/logo.png"

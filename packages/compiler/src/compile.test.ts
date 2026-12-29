@@ -59,3 +59,23 @@ test("JSON becomes a module; syntax errors say where", () => {
   expect(() => compile("scenes/Intro.tsx", "export default () => <div>", files, new Set())).toThrow(/scenes\/Intro\.tsx: .*\(1:/);
   expect(() => compile("scenes/Intro.tsx", 'import x from "react";', files, new Set())).toThrow(/cannot import "react"/);
 });
+
+test("for karka map, components say where they are and are made by the page", () => {
+  const source = `import { useFrame } from "@karkataka/runtime";
+const ROWS = [1], small = 2;
+export const Hook = (p: { t: number }) => <b>{p.t}</b>;
+function Answer() { return <Hook t={useFrame()()} />; }
+export default function Scene() { return <Answer />; }`;
+  const plain = compile("scenes/Intro.tsx", source, files, new Set());
+  const map = compile("scenes/Intro.tsx", source, files, new Set(), new Set(), new Set(), true);
+  expect(plain).not.toContain("__karkaPart");
+  expect(plain).toContain("createComponent as _$createComponent");
+  expect(map).not.toContain("createComponent as");
+  expect(map).toContain("const _$createComponent = (...a) => window.__karkaPart.make(...a);");
+  expect(map.split("\n").filter((l) => l.startsWith("window.__karkaPart.at("))).toEqual([
+    'window.__karkaPart.at(ROWS, "ROWS", "scenes/Intro.tsx", 2);',
+    'window.__karkaPart.at(Hook, "Hook", "scenes/Intro.tsx", 3);',
+    'window.__karkaPart.at(Answer, "Answer", "scenes/Intro.tsx", 4);',
+    'window.__karkaPart.at(Scene, "Scene", "scenes/Intro.tsx", 5);',
+  ]);
+});

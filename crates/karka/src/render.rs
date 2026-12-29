@@ -3,7 +3,7 @@
 
 use crate::audio::Clip;
 use crate::project::pieces::{self, Pieces};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -332,6 +332,23 @@ pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool, scale: f64) -> Resu
     create_parent(out)?;
     write_png(out, scaling.width, scaling.height, &pixels)?;
     Ok(json!({ "png": out, "frame": frame, "width": scaling.width, "height": scaling.height, "scale": scale }))
+}
+
+/// `karka map`: the page's report after it noted what each project clip (`spans`: its frames) shows.
+pub fn map(page: &Page, spans: &Map<String, Value>) -> Result<Value, String> {
+    let loaded = load(page, None)?;
+    // Before the page's own scripts, which look for it.
+    let html = std::fs::read_to_string(&loaded.file).map_err(|e| format!("cannot read {}: {e}", loaded.file.display()))?;
+    let spans = json!(spans).to_string().replace('<', "\\u003c");
+    crate::files::write(&loaded.file, html.replacen("<head>", &format!("<head><script>window.__karkaMap = {spans};</script>"), 1).as_bytes())?;
+    // One frame, not used: the report comes before it.
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: 1, workers: 1, gpu: false, scale: 1.0, report: true };
+    let report = crate::engine::render(&job, |_, _| Ok(()))?.unwrap_or_default();
+    let report: Value = serde_json::from_str(&report).map_err(|e| format!("the page's report is not JSON: {e}"))?;
+    match report.get("error") {
+        Some(error) => Err(format!("the page's report failed: {error}")),
+        None => Ok(report),
+    }
 }
 
 fn create_parent(out: &Path) -> Result<(), String> {
