@@ -33,5 +33,5 @@ Times are in frames, not seconds. A range runs up to, not including, its end.
 
 - Render the same project folder again after each edit. A copy without `.karka/`, or another `--scale`, `--encoder` or `--quality`, draws everything.
 - Do not delete `.karka/` between renders.
-- Moving clips and changing sound draw little or nothing. Changing or deleting an existing file in the folder draws every scene again, so add new media under a new name.
+- Moving clips and changing sound draw little or nothing. Changing or deleting an existing picture, sound or video in the folder draws every scene again, so add new media under a new name. Notes (`.md`, `.txt`) and programs that no scene loads do not count.
 - Use `--fresh` only when something karka cannot see has changed: a web page or picture, a file outside the folder, a font, or a file that was missing in the last render.

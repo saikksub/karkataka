@@ -56,8 +56,10 @@ pub(crate) fn hash(value: impl Hash) -> u64 {
 pub fn plan(prepared: &Prepared, out: &Path, fresh: bool) -> Result<Pieces, String> {
     let dir = prepared.dir.join(".karka/pieces");
     crate::files::create_dir(&dir)?;
-    let assets = assets_version(&prepared.dir, &dir.join("files.json"), out)?;
     let project = &prepared.project;
+    let used = reachable(&prepared.sources, &super::page::scene_files(Some(project))).0;
+    let code: Vec<&str> = used.iter().filter_map(|f| prepared.sources.get(f)?.as_str()).collect();
+    let assets = assets_version(&prepared.dir, &dir.join("files.json"), out, &code)?;
     let looks = looks(prepared, assets)?;
     let base = hash([&project["width"], &project["height"], &project["fps"], &project["background"]].map(Value::to_string));
     let list = cut(&looks).into_iter().map(|r| (hash((base, looks[r.start as usize..r.end as usize].iter().map(|l| l.all).collect::<Vec<_>>())), r)).collect();
@@ -68,12 +70,13 @@ pub fn plan(prepared: &Prepared, out: &Path, fresh: bool) -> Result<Pieces, Stri
 /// Where to cut a video of these frames.
 fn cut(looks: &[Look]) -> Vec<Range<u32>> {
     let len = looks.len() as u32;
-    // A clip comes or goes: where edits happen, so no other cut is made just before one.
+    // A clip comes or goes: where edits happen, so no other cut is made just before one, or just
+    // before the end, which is one as soon as a clip is added there.
     let edge = |n: u32| looks[n as usize].clips != looks[n as usize - 1].clips;
     let mut found = Vec::new();
     let mut start = 0;
     for n in 1..len {
-        let here = edge(n) || (looks[n as usize].all.is_multiple_of(EVERY) && !(n + 1..len.min(n + MIN)).any(edge));
+        let here = edge(n) || (looks[n as usize].all.is_multiple_of(EVERY) && n + MIN <= len && !(n + 1..n + MIN).any(edge));
         if (here && n - start >= MIN) || n - start == MAX {
             found.push(start..n);
             start = n;
@@ -198,12 +201,19 @@ fn nanos(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
 }
 
+/// Notes and programs kept beside a video: a scene can load one, but only counts as doing so when
+/// the video's code has its name at the end of a string, or makes names with its extension.
+const NOTES: [&str; 9] = ["md", "txt", "c", "h", "cpp", "py", "sh", "mjs", "csv"];
+
 /// A number that changes when a file of the project that a scene may load (a picture, a font)
 /// changes or goes. Which ones a scene loads is not known, so any of them counts; a new file does
 /// not, or adding footage would draw every scene again. `known` is where the files are remembered.
 // shortcut: a scene that showed a missing file keeps that picture once the file is there, use
 // --fresh; track the files each scene loads if that turns out to happen.
-fn assets_version(dir: &Path, known: &Path, out: &Path) -> Result<u64, String> {
+fn assets_version(dir: &Path, known: &Path, out: &Path, code: &[&str]) -> Result<u64, String> {
+    let in_code = |word: &str| code.iter().any(|text| text.contains(word));
+    // Does code make names that end like this, as in `notes/${id}.txt` or id + ".txt"?
+    let made: Vec<&str> = NOTES.into_iter().filter(|e| ["}", "\"", "'", "`"].iter().any(|before| in_code(&format!("{before}.{e}")))).collect();
     let mut files = Map::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(folder) = stack.pop() {
@@ -216,6 +226,8 @@ fn assets_version(dir: &Path, known: &Path, out: &Path) -> Result<u64, String> {
             }
             if path.is_dir() {
                 stack.push(path);
+            } else if NOTES.iter().any(|e| path.extension().is_some_and(|x| x == *e) && !made.contains(e)) && !["\"", "'", "`", "?", "#"].iter().any(|after| in_code(&format!("{name}{after}"))) {
+                continue;
             } else if let Some((len, time)) = stamp(&path) {
                 files.insert(path.to_string_lossy().into_owned(), json!([len, time]));
             }
@@ -437,7 +449,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("out")).unwrap();
         let (known, out) = (dir.join(".files.json"), dir.join("final.mp4"));
         let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
-        let version = || assets_version(&dir, &known, &out).unwrap();
+        let version = || assets_version(&dir, &known, &out, &[]).unwrap();
         write("media/logo.png", "one");
         let first = version();
         for (name, what) in [("media/new.mp4", "new footage"), ("out/x.mp4", "a render"), ("scene.tsx", "code"), ("final.mp4", "the output")] {
@@ -452,6 +464,38 @@ mod tests {
         assert_ne!(second, first);
         std::fs::remove_file(dir.join("media/new.mp4")).unwrap();
         assert_ne!(version(), second, "a file gone");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_clip_added_at_the_end_leaves_every_piece_before_it() {
+        let whole = |looks: &[Look]| cut(looks).into_iter().map(|r| looks[r.start as usize..r.end as usize].iter().map(|l| l.all).collect::<Vec<_>>()).collect::<Vec<_>>();
+        // Other assets, other cuts: some fall just before the end.
+        for assets in 0..100 {
+            let before = whole(&looks(&prepared(json!([track(json!([scene(0, 150, "a.tsx")]))]), &[("a.tsx", "x")]), assets).unwrap());
+            let after = whole(&looks(&prepared(json!([track(json!([scene(0, 150, "a.tsx"), text(150, 40, "end")]))]), &[("a.tsx", "x")]), assets).unwrap());
+            assert_eq!(after[..before.len()], before[..], "assets {assets}");
+        }
+    }
+
+    #[test]
+    fn notes_count_only_when_the_code_can_load_them() {
+        let dir = tmp("notes");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Does a change of notes.txt count, with this code in the project?
+        let counts = |code: &str| {
+            let version = || assets_version(&dir, &dir.join(".files.json"), &dir.join("o.mp4"), &[code]).unwrap();
+            std::fs::write(dir.join("notes.txt"), "one").unwrap();
+            let before = version();
+            std::fs::write(dir.join("notes.txt"), "changed").unwrap();
+            version() != before
+        };
+        for code in ["import notes from './notes.txt'", "fetch(`${name}.txt`)", "fetch(name + '.txt')", "fetch(`${folder}/notes.txt?v=1`)"] {
+            assert!(counts(code), "{code}");
+        }
+        for code in ["", "import other from './other.txt'", "// see notes.txt (or not)", "fetch(`${name}.md`)"] {
+            assert!(!counts(code), "{code}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
