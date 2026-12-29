@@ -1,3 +1,4 @@
+mod edit;
 mod new;
 pub(crate) mod project;
 mod smoke;
@@ -92,6 +93,8 @@ enum Command {
         project: PathBuf,
         #[arg(long)]
         track: String,
+        #[command(flatten)]
+        room: Room,
         /// key=value pairs; values are JSON when they parse, else text; dotted keys nest (style.fontSize=96)
         fields: Vec<String>,
     },
@@ -101,14 +104,83 @@ enum Command {
         target: String,
         fields: Vec<String>,
     },
+    /// What is on the timeline: each track's clips and gaps, or what plays at one frame
+    Timeline {
+        project: PathBuf,
+        /// Only the clips that play at this frame
+        #[arg(long)]
+        at: Option<u64>,
+    },
+    /// Make edits given as JSON: one object or a list, all or nothing ("karka fields" lists them)
+    Edit {
+        project: PathBuf,
+        /// e.g. '[{"op":"split","clip":"video-1","at":40}]', or - to read it from stdin
+        edits: String,
+    },
     /// Move a clip to another start frame, another track, or both
     Move {
         project: PathBuf,
         clip: String,
         #[arg(long)]
         start: Option<u64>,
+        /// Frames to move it by; negative is earlier
+        #[arg(long, allow_negative_numbers = true, conflicts_with = "start")]
+        by: Option<i64>,
         #[arg(long)]
         track: Option<String>,
+        #[command(flatten)]
+        room: Room,
+        /// Close the hole it leaves
+        #[arg(long)]
+        ripple: bool,
+    },
+    /// Move clips together: the ones named, or every clip that starts at --from or later
+    Shift {
+        project: PathBuf,
+        #[arg(conflicts_with_all = ["from", "track"], required_unless_present = "from")]
+        clips: Vec<String>,
+        /// Frames to move them by; negative is earlier
+        #[arg(long, allow_negative_numbers = true)]
+        by: i64,
+        #[arg(long)]
+        from: Option<u64>,
+        /// Only this track [default: all]
+        #[arg(long)]
+        track: Option<String>,
+    },
+    /// Move a clip's start or end edge to a video frame (longer or shorter)
+    Trim {
+        project: PathBuf,
+        clip: String,
+        /// The new first frame
+        #[arg(long, required_unless_present = "end")]
+        start: Option<u64>,
+        /// The new end: the frame after the last one
+        #[arg(long)]
+        end: Option<u64>,
+        #[command(flatten)]
+        ripple: Ripple,
+    },
+    /// Move the cut between a clip and the one right after it
+    Roll {
+        project: PathBuf,
+        clip: String,
+        #[arg(long)]
+        at: u64,
+    },
+    /// Play another part of the source in the same place: --by frames later (negative: earlier)
+    Slip {
+        project: PathBuf,
+        clip: String,
+        #[arg(long, allow_negative_numbers = true)]
+        by: i64,
+    },
+    /// Move a clip between its neighbours, which get longer or shorter to fit
+    Slide {
+        project: PathBuf,
+        clip: String,
+        #[arg(long, allow_negative_numbers = true)]
+        by: i64,
     },
     /// Cut a clip in two at a frame; the second part carries on in the source
     Split {
@@ -116,9 +188,116 @@ enum Command {
         clip: String,
         #[arg(long)]
         at: u64,
+        /// Id of the second part [default: made]
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Cut every clip that plays across a frame
+    Cut {
+        project: PathBuf,
+        #[arg(long)]
+        at: u64,
+        /// Only this track [default: all]
+        #[arg(long)]
+        track: Option<String>,
+    },
+    /// Make touching parts of one clip a single clip again (undoes a split)
+    Join {
+        project: PathBuf,
+        #[arg(required = true, num_args = 2..)]
+        clips: Vec<String>,
     },
     /// Remove a clip, or a track with its clips
-    Remove { project: PathBuf, id: String },
+    Remove {
+        project: PathBuf,
+        id: String,
+        #[command(flatten)]
+        ripple: Ripple,
+    },
+    /// Empty the frames --from up to --to, cutting clips at both ends; the hole stays
+    Lift {
+        project: PathBuf,
+        #[command(flatten)]
+        range: Range,
+    },
+    /// Take out the frames --from up to --to and close the hole
+    Extract {
+        project: PathBuf,
+        #[command(flatten)]
+        range: Range,
+    },
+    /// Open empty frames; clips playing across are cut and later ones move right
+    InsertGap {
+        project: PathBuf,
+        #[arg(long)]
+        at: u64,
+        #[arg(long)]
+        frames: u64,
+        /// Only this track [default: all]
+        #[arg(long)]
+        track: Option<String>,
+    },
+    /// Close a track's gaps, or only the one at --at
+    CloseGaps {
+        project: PathBuf,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        at: Option<u64>,
+    },
+    /// Copy a clip (no --start: after the track's last clip)
+    Copy {
+        project: PathBuf,
+        clip: String,
+        #[arg(long)]
+        start: Option<u64>,
+        /// Track for the copy [default: the clip's own]
+        #[arg(long)]
+        track: Option<String>,
+        #[command(flatten)]
+        room: Room,
+        /// Id of the copy [default: made]
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Split a video clip's sound off into an audio clip, and silence the video
+    DetachAudio {
+        project: PathBuf,
+        clip: String,
+        /// Track for the sound [default: an audio track with room, else a new one]
+        #[arg(long)]
+        track: Option<String>,
+        /// Id of the audio clip [default: made]
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Hold a frame of a video clip for some frames, then play on
+    Freeze {
+        project: PathBuf,
+        clip: String,
+        /// The video frame to hold
+        #[arg(long)]
+        at: u64,
+        #[arg(long)]
+        frames: u64,
+        /// Move later clips on every track, not only the clip's
+        #[arg(long)]
+        all: bool,
+        /// Id of the picture clip [default: made]
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Move a track to another layer; 0 is the bottom
+    MoveTrack {
+        project: PathBuf,
+        track: String,
+        #[arg(long)]
+        index: usize,
+    },
+    /// Go back to before the last change
+    Undo { project: PathBuf },
+    /// Take back the last undo
+    Redo { project: PathBuf },
     /// One frame as PNG, of a project (folder or .json) or of an .html page
     Still {
         target: PathBuf,
@@ -146,6 +325,9 @@ enum Command {
         /// Print a JSON line to stderr as each frame is done: {"frame": <frames done>, "frames": <total>}
         #[arg(long)]
         progress: bool,
+        /// Draw every frame again, also those an earlier render of the project kept
+        #[arg(long)]
+        fresh: bool,
         /// Video size as a multiple of the page's: 2 gives 4K from 1080p (drawn sharp, not stretched), 0.5 a half-size preview
         #[arg(long, default_value_t = 1.0)]
         scale: f64,
@@ -174,6 +356,39 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
+}
+
+/// What to do with clips already where one is put.
+#[derive(clap::Args)]
+struct Room {
+    /// insert: later clips move right; overwrite: what is under it is cut away [default: refuse]
+    #[arg(long, value_parser = ["insert", "overwrite"])]
+    mode: Option<String>,
+    /// Insert (and ripple) on every track, not only the clip's
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(clap::Args)]
+struct Ripple {
+    /// Move later clips on the track so no hole or overlap is left
+    #[arg(long)]
+    ripple: bool,
+    /// With --ripple: move later clips on every track
+    #[arg(long, requires = "ripple")]
+    all: bool,
+}
+
+#[derive(clap::Args)]
+struct Range {
+    #[arg(long)]
+    from: u64,
+    /// The frame after the last one
+    #[arg(long)]
+    to: u64,
+    /// Only this track [default: all]
+    #[arg(long)]
+    track: Option<String>,
 }
 
 /// For an .html page only (a project has its own): what the page is told in `window.__karka`.
@@ -356,12 +571,34 @@ fn run(command: Command) -> Result<Value, Failure> {
         Command::Validate { project } => project::check(&project),
         Command::Fields { r#type } => project::fields(r#type.as_deref()),
         Command::Probe { media, fps } => project::probe_media(&media, fps),
-        Command::AddTrack { project, id, name, index } => project::add_track(&project, id.as_deref(), name.as_deref(), index),
-        Command::Add { project, track, fields } => project::add(&project, &track, project::assignments(&fields)?),
-        Command::Set { project, target, fields } => project::set(&project, &target, project::assignments(&fields)?),
-        Command::Move { project, clip, start, track } => project::move_clip(&project, &clip, start, track.as_deref()),
-        Command::Split { project, clip, at } => project::split(&project, &clip, at),
-        Command::Remove { project, id } => project::remove(&project, &id),
+        Command::Timeline { project, at } => project::timeline(&project, at),
+        Command::Edit { project, edits } => {
+            let edits = if edits == "-" { std::io::read_to_string(std::io::stdin()).map_err(|e| format!("cannot read stdin: {e}"))? } else { edits };
+            edit::edit(&project, &serde_json::from_str(&edits).map_err(|e| format!("the edits are not JSON: {e}"))?)
+        }
+        Command::AddTrack { project, id, name, index } => edit::edit(&project, &json!({ "op": "add-track", "id": id, "name": name, "index": index })),
+        Command::Add { project, track, room, fields } => edit::edit(&project, &json!({ "op": "add", "track": track, "fields": project::assignments(&fields)?, "mode": room.mode, "all": room.all })),
+        Command::Set { project, target, fields } => edit::edit(&project, &json!({ "op": "set", "target": target, "fields": project::assignments(&fields)? })),
+        Command::Move { project, clip, start, by, track, room, ripple } => edit::edit(&project, &json!({ "op": "move", "clip": clip, "start": start, "by": by, "track": track, "mode": room.mode, "ripple": ripple, "all": room.all })),
+        Command::Shift { project, clips, by, from, track } => edit::edit(&project, &json!({ "op": "shift", "clips": (!clips.is_empty()).then_some(clips), "by": by, "from": from, "track": track })),
+        Command::Trim { project, clip, start, end, ripple } => edit::edit(&project, &json!({ "op": "trim", "clip": clip, "start": start, "end": end, "ripple": ripple.ripple, "all": ripple.all })),
+        Command::Roll { project, clip, at } => edit::edit(&project, &json!({ "op": "roll", "clip": clip, "at": at })),
+        Command::Slip { project, clip, by } => edit::edit(&project, &json!({ "op": "slip", "clip": clip, "by": by })),
+        Command::Slide { project, clip, by } => edit::edit(&project, &json!({ "op": "slide", "clip": clip, "by": by })),
+        Command::Split { project, clip, at, id } => edit::edit(&project, &json!({ "op": "split", "clip": clip, "at": at, "id": id })),
+        Command::Cut { project, at, track } => edit::edit(&project, &json!({ "op": "cut", "at": at, "track": track })),
+        Command::Join { project, clips } => edit::edit(&project, &json!({ "op": "join", "clips": clips })),
+        Command::Remove { project, id, ripple } => edit::edit(&project, &json!({ "op": "remove", "id": id, "ripple": ripple.ripple, "all": ripple.all })),
+        Command::Lift { project, range } => edit::edit(&project, &json!({ "op": "lift", "from": range.from, "to": range.to, "track": range.track })),
+        Command::Extract { project, range } => edit::edit(&project, &json!({ "op": "extract", "from": range.from, "to": range.to, "track": range.track })),
+        Command::InsertGap { project, at, frames, track } => edit::edit(&project, &json!({ "op": "insert-gap", "at": at, "frames": frames, "track": track })),
+        Command::CloseGaps { project, track, at } => edit::edit(&project, &json!({ "op": "close-gaps", "track": track, "at": at })),
+        Command::Copy { project, clip, start, track, room, id } => edit::edit(&project, &json!({ "op": "copy", "clip": clip, "start": start, "track": track, "mode": room.mode, "all": room.all, "id": id })),
+        Command::DetachAudio { project, clip, track, id } => edit::edit(&project, &json!({ "op": "detach-audio", "clip": clip, "track": track, "id": id })),
+        Command::Freeze { project, clip, at, frames, all, id } => edit::edit(&project, &json!({ "op": "freeze", "clip": clip, "at": at, "frames": frames, "all": all, "id": id })),
+        Command::MoveTrack { project, track, index } => edit::edit(&project, &json!({ "op": "move-track", "track": track, "index": index })),
+        Command::Undo { project } => edit::edit(&project, &json!({ "op": "undo" })),
+        Command::Redo { project } => edit::edit(&project, &json!({ "op": "redo" })),
         Command::Still { target, frame, out, software, scale, page } if is_page(&target) => {
             let out = out.unwrap_or(PathBuf::from("out/still.png"));
             Ok(page.page(&target).and_then(|p| render::still(&p, frame, &out, !software, scale))?)
@@ -371,20 +608,20 @@ fn run(command: Command) -> Result<Value, Failure> {
             types::ensure(&crate::project::page::locate(&target).1)?;
             project::still(&target, frame, out.as_deref(), !software, scale)
         }
-        Command::Render { target, out, progress, scale, page, engine } => {
+        Command::Render { target, out, progress, fresh, scale, page, engine } => {
             // The bar is for people: JSON progress lines replace it, and pipes never get it.
             crate::progress::show(!progress && std::io::IsTerminal::is_terminal(&std::io::stderr()));
             let (started, clock) = (std::time::SystemTime::now(), std::time::Instant::now());
             let mut result = if is_page(&target) {
                 let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
                 let page = page.page(&target)?;
-                let (workers, why) = engine.workers(page.frames)?;
-                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+                let workers = |frames| engine.workers(frames);
+                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint, pieces: None })?
             } else {
                 page.none_for_project()?;
                 types::ensure(&crate::project::page::locate(&target).1)?;
                 let workers = |frames| engine.workers(frames);
-                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint, fresh })?
             };
             // The whole command: cutting video frames, rendering, encoding and mixing audio.
             result["started_at"] = json!(crate::progress::utc(started));
@@ -452,6 +689,19 @@ fn size_presets_and_scale_parse() {
     assert!(new(&["--size", "phone", "--width", "720"]).is_err(), "a preset or a size, not both");
     let render = Cli::try_parse_from(["karka", "render", "p", "--scale", "2"]);
     assert!(matches!(render, Ok(Cli { command: Command::Render { scale, .. }, .. }) if scale == 2.0));
+}
+
+#[test]
+fn timeline_commands_parse_and_refuse_flags_that_do_not_go_together() {
+    let parse = |line: &str| Cli::try_parse_from(line.split(' ')).map(|cli| cli.command);
+    assert!(matches!(parse("karka move p c --by -10"), Ok(Command::Move { by: Some(-10), .. })));
+    assert!(matches!(parse("karka slip p c --by -3"), Ok(Command::Slip { by: -3, .. })));
+    assert!(matches!(parse("karka shift p --from 30 --by -5"), Ok(Command::Shift { from: Some(30), by: -5, .. })));
+    assert!(matches!(parse("karka shift p a b --by 5"), Ok(Command::Shift { clips, .. }) if clips == ["a", "b"]));
+    assert!(matches!(parse("karka join p a b c"), Ok(Command::Join { clips, .. }) if clips.len() == 3));
+    for bad in ["move p c --start 1 --by 1", "move p c --mode push", "shift p --by 5", "shift p a --from 3 --by 5", "trim p c", "trim p c --end 9 --all", "join p a", "lift p --from 3", "remove p c --all"] {
+        assert!(parse(&format!("karka {bad}")).is_err(), "{bad}");
+    }
 }
 
 #[test]

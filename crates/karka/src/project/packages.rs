@@ -2,7 +2,7 @@
 //! the project folder (`npm install three`, or pnpm or yarn: anything that fills `node_modules`).
 //!
 //! karka reads the packages itself, no Node and no bundler:
-//! - It follows the scenes' imports (see `scenes_imports`) and resolves each bare name the way Node
+//! - It follows the scenes' imports (see `reachable`) and resolves each bare name the way Node
 //!   does: the nearest `node_modules/<name>` going up from the importing file, then the package's
 //!   `exports` (conditions browser, import, module, production, default), or `module`, `browser`,
 //!   `main`.
@@ -186,14 +186,14 @@ fn key_of(file: &Path) -> String {
     }
 }
 
-/// The names the scenes import that are not built in, found by following the project's own files
-/// from the scene files (`entries`). `sources` are the project's code files by path.
-fn scenes_imports(sources: &Map<String, Value>, entries: &[String]) -> BTreeSet<String> {
+/// The project's own files the scene files (`entries`) lead to, themselves included, and the names
+/// they import that are not built in. `sources` are the project's code files by path.
+pub(crate) fn reachable(sources: &Map<String, Value>, entries: &[String]) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut seen = BTreeSet::new();
     let mut queue: Vec<String> = entries.to_vec();
     let mut names = BTreeSet::new();
     while let Some(path) = queue.pop() {
-        if path.ends_with(".json") || !seen.insert(path.clone()) {
+        if !seen.insert(path.clone()) || path.ends_with(".json") {
             continue;
         }
         let Some(source) = sources.get(&path).and_then(Value::as_str) else { continue };
@@ -210,7 +210,7 @@ fn scenes_imports(sources: &Map<String, Value>, entries: &[String]) -> BTreeSet<
             }
         }
     }
-    names
+    (seen, names)
 }
 
 /// The npm packages the project's scenes import (`entries`: the scene files, as paths in
@@ -227,7 +227,7 @@ pub fn bundle(dir: &Path, sources: &Map<String, Value>, entries: &[String]) -> R
         }
         key
     };
-    for name in scenes_imports(sources, entries) {
+    for name in reachable(sources, entries).1 {
         if let Ok(file) = resolve_package(&name, dir) {
             let key = enqueue(file, &mut queue);
             packages.aliases.insert(name, key);
@@ -303,7 +303,7 @@ mod tests {
             ("lib/b.ts".to_string(), json!(r#"import y from "lodash-es"; export const b = 1;"#)),
             ("vite.config.ts".to_string(), json!(r#"import v from "vite";"#)),
         ]);
-        let names = scenes_imports(&sources, &["scenes/A.tsx".to_string()]);
+        let names = reachable(&sources, &["scenes/A.tsx".to_string()]).1;
         assert_eq!(names.into_iter().collect::<Vec<_>>(), ["lodash-es", "three"], "not solid-js (built in), not vite (unused file)");
     }
 

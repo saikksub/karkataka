@@ -68,6 +68,9 @@ pub fn field_names(clip_type: &str) -> Vec<String> {
     names
 }
 
+/// `field_names` of each of `CLIP_TYPES`, made once: every edit checks every clip.
+static ALLOWED: std::sync::LazyLock<[Vec<String>; 6]> = std::sync::LazyLock::new(|| CLIP_TYPES.map(field_names));
+
 /// Whole number at least `min` (`2.0` counts, as in JSON).
 pub fn int(v: &Value, min: u64) -> Option<u64> {
     v.as_f64().filter(|n| n.fract() == 0.0 && *n >= min as f64 && *n < 9e15).map(|n| n as u64)
@@ -226,7 +229,7 @@ fn check_clip(
             bad(&format!("{at}.box"), "must be {x, y, width, height} in px");
         }
     }
-    let allowed = field_names(kind);
+    let allowed = &ALLOWED[CLIP_TYPES.iter().position(|k| *k == kind).expect("checked above")];
     for key in fields.keys() {
         if !allowed.contains(key) {
             bad(&format!("{at}.{key}"), &format!("is not a {kind} clip field (fields: {})", allowed.join(", ")));

@@ -89,7 +89,7 @@ expect_error render "$out/props.html" --frames 2 --out "$out/r/x.mp4" --encoder 
 expect_error render "$out/no-set-frame.html" --frames 1 --out "$out/r/x.mp4"
 # Auto painting: a long enough video times GPU and CPU first; a broken page fails in that trial.
 printf '<script type="module">window.__setFrame = () => {};</script>' > "$out/blank.html"
-"$KARKA" render "$out/blank.html" --frames 600 --width 72 --height 2 --out "$out/r/trial.mp4" --json | grep -q '"gpu_why":"auto: trial'
+"$KARKA" render "$out/blank.html" --frames 600 --width 104 --height 2 --out "$out/r/trial.mp4" --json | grep -q '"gpu_why":"auto: trial'
 echo "render with a paint trial ok"
 expect_error render "$out/no-set-frame.html" --frames 600 --out "$out/r/x.mp4"
 # Size and frame rate, and still frames (a page loaded as a file, so it can use the image next to it).
@@ -154,7 +154,29 @@ ok k probe "$P/media/logo.png"
 ok k still "$P" --frame 12
 ok k still "$P/project.json" --frame 3 --out "$out/r/project-still.png"
 ok k render "$P" --progress
+# Again: nothing to draw. Then with an encoder whose video cannot be reused, and everything afresh.
+"$KARKA" render "$P" --progress --json 2>/dev/null | grep -q '"frames_drawn":0'
+ok k render "$P" --scale 0.5 --encoder mpeg4 --out "$out/r/project-mpeg4.mp4"
+ok k render "$P" --fresh
 ok k render "$P" --software --mode multi --workers 2 --out "$out/r/project-multi.mp4"
+ok k move-track "$P" T1 --index 0
+ok k cut "$P" --at 22
+ok k join "$P" text-1 text-2
+ok k copy "$P" text-1 --id again
+ok k shift "$P" again --by 1
+ok k slide "$P" again --by -1
+ok k remove "$P" again
+ok k roll "$P" video-1 --at 6
+ok k slip "$P" video-1 --by -1
+ok k lift "$P" --from 100 --to 101
+ok k extract "$P" --from 100 --to 101
+ok k insert-gap "$P" --at 100 --frames 1
+ok k close-gaps "$P" --track V1
+ok k freeze "$P" video-1 --at 2 --frames 1
+ok k undo "$P"
+ok k redo "$P"
+ok k undo "$P"
+tests/examples/timeline.sh
 echo "project commands ok"
 expect_error new "$P"
 expect_error scene "$P" lower
@@ -168,6 +190,7 @@ expect_error set "$P" text-1 size=3
 expect_error move "$P" nope --start 1
 expect_error split "$P" video-1 --at 0
 expect_error remove "$P" nope
+expect_error edit "$P" "{"
 expect_error still "$P" --frame 30
 expect_error render "$P" --width 1280
 expect_error show "$out/missing-project"
@@ -201,8 +224,9 @@ echo "relative TMPDIR ok"
 
 # Render workers run directly: no job, and a parent that stops listening.
 if KARKA_WORKER=1 "$KARKA" </dev/null >/dev/null 2>&1; then echo "worker without a job did not fail" >&2; exit 1; fi
+# The job line is "width height frames worker workers gpu scale", as spawn_worker writes it.
 # (The worker is expected to fail, so the pipeline's exit status is ignored.)
-printf '1080 1920 1 2 0 1 0\ndata:text/html,%%3Cscript%%3Ewindow.__setFrame%%3D()%%3D%%3E%%7B%%7D%%3C%%2Fscript%%3E' | KARKA_WORKER=1 "$KARKA" 2>/dev/null | true || true
+printf '1080 1920 2 0 1 0 1\ndata:text/html,%%3Cscript%%3Ewindow.__setFrame%%3D()%%3D%%3E%%7B%%7D%%3C%%2Fscript%%3E' | KARKA_WORKER=1 "$KARKA" 2>/dev/null | true || true
 echo "error path ok: worker without a job, worker whose parent stops listening"
 
 # Human-readable output, success and error.

@@ -6,6 +6,8 @@ Video editing from the command line, for people and AI agents. A video is a **pr
 
 `karka` makes projects, edits them, checks them, shows single frames, and renders MP4s with sound. It also serves the **Studio**, a browser editor with a preview and a timeline.
 
+**AI agents:** start with [CLAUDE.md](CLAUDE.md), a one-page guide to editing a video and rendering only what changed. To use it with videos kept elsewhere, copy it into that folder.
+
 `karka` is one Rust binary. It renders with offscreen Chromium and encodes on the GPU, about 2x faster than Remotion on our benchmark. Your scenes compile inside that Chromium, so using karka needs no Node.js, npm or build step. You need FFmpeg.
 
 > **Status: early development.** Projects, scenes, stills, rendering (any size and frame rate, with sound) and the Studio work on macOS. Linux has never run. The crate is [on crates.io](https://crates.io/crates/karka) for [use as a library](#use-the-engine-as-a-library), but to use the `karka` command, install it from source with `scripts/install.sh` (below): `cargo install karka` gives a binary that cannot start Chromium on macOS, because CEF only runs from inside an `.app`. See [Roadmap](#roadmap).
@@ -35,13 +37,14 @@ Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [S
 3. [Projects](#projects)
 4. [Scenes](#scenes)
 5. [The karka command](#the-karka-command)
-6. [Studio](#studio)
-7. [Build and test](#build-and-test)
-8. [Benchmark against Remotion](#benchmark-against-remotion)
-9. [How it works](#how-it-works)
-10. [Use the engine as a library](#use-the-engine-as-a-library)
-11. [Project layout](#project-layout)
-12. [Roadmap](#roadmap)
+6. [Editing the timeline](#editing-the-timeline)
+7. [Studio](#studio)
+8. [Build and test](#build-and-test)
+9. [Benchmark against Remotion](#benchmark-against-remotion)
+10. [How it works](#how-it-works)
+11. [Use the engine as a library](#use-the-engine-as-a-library)
+12. [Project layout](#project-layout)
+13. [Roadmap](#roadmap)
 
 ## Setup
 
@@ -200,22 +203,30 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 | `scene <project> <Name> [--track] [--duration]` | `scenes/<Name>.tsx` from a template (kept if it exists) and a clip that shows it, after the track's last clip. |
 | `show <project>` | The project, its length and its problems. |
 | `validate <project>` | Fails with every problem, if there are any. |
-| `fields [type]` | The fields of each clip type and of the project. |
+| `fields [type]` | The fields of each clip type and of the project, and every edit `karka edit` takes. |
 | `probe <media> [--fps 30]` | Length (in seconds, and in frames at that fps), size, frame rate, and whether there is video, audio or a still image. |
 | `add-track <project> [--id] [--name] [--index]` | A new track, on top unless `--index` says where. |
-| `add <project> --track <id> type=<type> key=value...` | A new clip. With no `start`, it goes after the track's last clip. A video or audio clip with no `duration` gets the rest of the file. |
+| `add <project> --track <id> [--mode insert\|overwrite] [--all] type=<type> key=value...` | A new clip. With no `start`, it goes after the track's last clip. A video or audio clip with no `duration` gets the rest of the file. |
 | `set <project> <clip\|track\|project> key=value...` | Change fields. Objects (`style`, `box`, `props`) are merged; `key=null` removes a field. |
-| `move <project> <clip> [--start <frame>] [--track <id>]` | Move a clip in time, to another track, or both. |
-| `split <project> <clip> --at <frame>` | Cut a clip in two. The second part carries on in the source. |
-| `remove <project> <clip\|track>` | Remove a clip, or a track with its clips. |
+| `timeline <project> [--at <frame>]` | Each track's clips and gaps in order, or only what plays at a frame. |
+| `move`, `trim`, `split`, `join`, `remove` and the rest | See [Editing the timeline](#editing-the-timeline). |
+| `edit <project> '<json>'` | Any edits as JSON, one or a list, all or nothing. `-` reads them from stdin. |
+| `undo <project>`, `redo <project>` | Walk back and forth through the last 50 changes, whether the CLI, an agent or the Studio made them. |
 | `still <project> [--frame 0] [--out] [--scale 1]` | One frame as PNG (default `out/<name>-<frame>.png` in the project). |
-| `render <project> [--out] [--scale 1] [--progress]` | The MP4, with sound (default `out/<name>.mp4`). In a terminal it shows what it is doing and a progress bar (frames, elapsed time, speed, time left) on stderr. `--progress` prints `{"frame": n, "frames": total}` lines to stderr instead, for programs. The result includes `started_at` and `finished_at` (UTC, ISO 8601) and `elapsed_secs` for the whole command. |
+| `render <project> [--out] [--scale 1] [--progress] [--fresh]` | The MP4, with sound (default `out/<name>.mp4`). Only what changed since the last render is drawn (see below). In a terminal it shows what it is doing and a progress bar (frames, elapsed time, speed, time left) on stderr. `--progress` prints `{"frame": n, "frames": total}` lines to stderr instead, for programs. The result includes `started_at` and `finished_at` (UTC, ISO 8601) and `elapsed_secs` for the whole command. |
 | `studio <project> [--port 4000]` | The Studio, at `http://127.0.0.1:4000/`. |
 | `smoke [--page] [--frames] [--out]` | The engine self-test: renders a 1080x1920 page, checks every frame, and writes `frame0.png` and `smoke.mp4`. |
 
 Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{"x":0}`), and text otherwise. A text field keeps what was typed, so `text=2024` stays text. Dotted keys set nested fields: `style.fontSize=96`, `props.title="..."`.
 
-**GPU or CPU painting.** Neither is faster everywhere: the GPU wins on 3D transforms and filters, the CPU on most other scenes. So `render` picks for each video. For a video of 600 frames or more, it first paints 40 frames from the middle with each (about 3 s), and renders with the faster. Shorter videos paint on the GPU, because the trial would cost more than it saves. The result's `gpu_why` says what happened. `--gpu` or `--software` skips the trial; `still` and `smoke` use the GPU unless given `--software`. `render` and `smoke` also take:
+**Rendering only what changed.** `render` keeps a project's video in pieces of a second or so, in `.karka/pieces/`. The next render draws only the pieces whose picture changed, and joins the others as they are, without encoding them again. The result's `frames_drawn` and `frames_reused` say how much that was.
+- **Moving is free.** A piece is known by what it shows, not by when. Insert a clip in the middle and only the clip is drawn, with the parts of a second its edges cut; what moved later is reused. A change of sound only mixes the audio again.
+- **What counts as a change:** the clips showing, their fields and files, a scene's own code and the files and npm packages it imports, and the size, frame rate, `--scale`, encoder and quality settings. A scene that uses `config.frames` is drawn again when the video's length changes.
+- **Files a scene loads:** karka does not know which ones a scene uses, so a changed or deleted file in the project folder draws every scene again. A new file does not.
+- **`--fresh`** draws every frame again. Use it when a scene shows something karka cannot see change: a page or picture from the web, a file outside the project folder, a system font, or a file that was missing in the last render.
+- It works with H.264 and H.265 encoders; others draw every frame each time. Old pieces are deleted when they pass 4 GB. Deleting `.karka/pieces/` is always safe.
+
+**GPU or CPU painting.** Neither is faster everywhere: the GPU wins on 3D transforms and filters, the CPU on most other scenes. So `render` picks for each video. For a video of 600 frames or more, it first paints 40 frames from the middle with each (about 3 s), and renders with the faster. Shorter videos paint on the GPU, because the trial would cost more than it saves. The result's `gpu_why` says what happened. While parts of a project's video are reused, the new parts are painted the way those were. `--gpu` or `--software` skips the trial; `still` and `smoke` use the GPU unless given `--software`. `render` and `smoke` also take:
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
 - `--workers N`: the number of processes in `multi` mode;
 - `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU. Set `KARKA_FFMPEG=/path/to/ffmpeg` to run an FFmpeg other than the one on `PATH` (its `ffprobe` is used too, if it sits beside it). This helps when the system FFmpeg needs a newer NVIDIA driver than your GPU has: build FFmpeg against the [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) version your driver supports.
@@ -231,6 +242,45 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - Bigger pictures cost time and memory: a frame at `--scale 4` of 1080x1920 is 130 MB.
 
 **Plain web pages.** `still` and `render` also take an `.html` page instead of a project, with `--frames`, `--props <json>`, `--width`, `--height` and `--fps`. karka adds `window.__karka = {props, frames, fps, width, height}` to the page. The page must define `window.__setFrame(n)`, which draws frame `n` and returns a promise if it has to wait.
+
+## Editing the timeline
+
+The edits of a video editor, as commands. They change only `project.json`, and an edit that cannot be made is refused with the reason. Frames are the video's, and a range runs up to, not including, its end. `cut`, `lift`, `extract`, `insert-gap` and `shift --from` work on every track unless `--track` names one.
+
+| Command (after `karka`, before the project) | What it does |
+|---|---|
+| `move <clip> --start <frame>` or `--by <n>` `[--track] [--mode] [--ripple]` | Move a clip in time, to another track, or both. `--ripple` closes the hole it leaves; with `--mode insert` that reorders clips. |
+| `shift <clips...> --by <n>`, `shift --from <frame> --by <n> [--track]` | Move several clips together, or everything from a frame on. |
+| `trim <clip> [--start <frame>] [--end <frame>] [--ripple]` | Move a clip's edges. The source stays in step. |
+| `roll <clip> --at <frame>` | Move the cut between a clip and the next. |
+| `slip <clip> --by <n>` | Play another part of the source in the same place. |
+| `slide <clip> --by <n>` | Move a clip between its neighbours, which get longer or shorter to fit. |
+| `split <clip> --at <frame>`, `cut --at <frame> [--track]` | Cut one clip in two, or every clip across a frame. The second part carries on in the source. |
+| `join <clip> <clip>...` | Make touching parts of one clip a single clip again. |
+| `remove <clip\|track> [--ripple]` | Remove a clip, or a track with its clips. |
+| `lift --from --to [--track]`, `extract --from --to [--track]` | Take out a range of frames; `extract` closes the hole. |
+| `insert-gap --at --frames [--track]`, `close-gaps --track [--at]` | Open or close empty frames. |
+| `copy <clip> [--start] [--track] [--mode]` | A copy of a clip. |
+| `detach-audio <clip> [--track]` | Split a video's sound off into an audio clip, to cut and move on its own. |
+| `freeze <clip> --at <frame> --frames <n>` | Hold a frame of a video, then play on. The picture is saved next to the video. |
+| `move-track <track> --index <n>` | Move a track to another layer. |
+
+- **Where a clip lands on others** (`add`, `move`, `copy`): refused by default. `--mode insert` moves later clips right, cutting one that is in the way. `--mode overwrite` cuts away what is underneath.
+- **Other tracks** stay as they are when an edit ripples or inserts. `--all` moves later clips on every track too, so titles and sound stay in step.
+- **The end of the file:** `trim`, `roll`, `slip` and `slide` refuse to play a clip past the end of its source.
+- **Scene clips** count frames from their own start, so the second part of a split scene starts its animation again.
+
+**For agents: `karka edit`.** Every edit is also JSON, with the same names: `{"op": "<command>", ...}`. A list is saved only if all of it works, later edits see what earlier ones did, and one `undo` takes it all back. Give new clips an `id` to use them later in the list. `karka fields --json` lists every edit with its arguments.
+
+```bash
+karka edit . --json '[
+  {"op": "split", "clip": "video-1", "at": 90, "id": "answer"},
+  {"op": "extract", "from": 60, "to": 90},
+  {"op": "add", "track": "V1", "mode": "insert", "fields": {"type": "color", "color": "black", "start": 60, "duration": 15}}
+]'
+```
+
+The result's `changes` lists the clips that were added, changed (with their new place) and removed. While `karka studio` runs, `POST /api/edit` takes the same JSON. In Rust, the same edits are functions from one project to the next in `karka::project`.
 
 ## Studio
 
@@ -324,11 +374,13 @@ scripts/coverage.sh --html   # also writes target/coverage/html/index.html
 
 It runs the unit tests, real renders in every mode, and every error path it can trigger (bad options, missing or failing ffmpeg, broken pages, a damaged CEF framework, workers that fail), using an instrumented build in `target/coverage`, so your normal build and app are not touched. It fails unless every line ran at least once (in a unit test or a real run) and every function ran, closures included. The real runs cover projects (every command, a scene that does not compile, a project with problems) and a `karka studio` session.
 
-**5. End-to-end tests** (about a minute). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time.
+**5. End-to-end tests** (about two minutes). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time. `timeline.sh` checks the timeline edits. `reuse.sh` edits a project step by step, and checks that each render draws only what changed and is, pixel by pixel, the video a render from nothing makes.
 
 ```bash
 tests/examples/edit.sh
 tests/examples/c-quiz.sh
+tests/examples/timeline.sh
+tests/examples/reuse.sh
 ```
 
 To add a scene, add `tests/scenes/<name>.html`. It defines `window.scene = (n) => { ... }`, which draws frame `n` into `#stage` (it may return a promise), and calls `fail("why")` if it cannot run. The harness (`_head.html`, `_tail.html`) adds the frame-number cells.
@@ -409,7 +461,7 @@ crates/karka/            The karka crate: one library and the karka binary
   src/engine/              Renders a page frame by frame (browser, page, worker, probe)
   src/encode.rs            Pipes frames into FFmpeg
   src/audio.rs             Mixes audio clips into the video
-  src/project/             The project format (model), edits (ops), media (probe, frames), its page (page)
+  src/project/             The project format (model), edits (ops), media (probe, frames), its page (page), what to draw again (pieces)
   src/render.rs            Renders a page to MP4 or PNG
   src/files.rs             File access with clear errors
   src/cli/                 The commands: mod.rs (options), project.rs, new.rs, types.rs, studio.rs, smoke.rs
@@ -423,7 +475,7 @@ examples/
   edit/                    A 16:9 edit: footage, logo, title, music (make-media.sh makes the media)
   c-quiz/                  A 9:16 quiz short: one scene clip (scenes/Quiz.tsx)
 tests/scenes/            Animation pages rendered in every mode
-tests/examples/          End-to-end tests: edit.sh (an agent's workflow) and c-quiz.sh
+tests/examples/          End-to-end tests: edit.sh (an agent's workflow), timeline.sh, reuse.sh and c-quiz.sh
 bench/                   Benchmark against Remotion
 scripts/                 install.sh, fetch-cef.sh, coverage.sh
 next-action-item.md      What we are doing next, and what is blocked
@@ -438,6 +490,8 @@ next-action-item.md      What we are doing next, and what is blocked
 - [x] Audio mixed into the MP4: video sound, audio clips, `<Audio>` in scenes
 - [x] Studio: preview, multi-track timeline with drag, split and undo, inspector, live reload of scenes and of agent edits, render with progress
 - [x] On crates.io as `karka` (library)
+- [x] Timeline edits for agents: insert, overwrite, ripple, trim, roll, slip, slide, lift, extract, join, detached audio, freeze frames, undo; as commands and as JSON lists
+- [x] Rendering only what changed: the rest of the video is reused, also when it moved
 - [ ] Install without building: a prebuilt `karka.app` with CEF inside, then Homebrew
 - [ ] Keyframes: values that change over a clip (position, scale, volume) beyond fades
 - [ ] Transitions between clips, speed changes, trimming by dragging clip edges in the Studio

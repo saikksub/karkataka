@@ -28,7 +28,7 @@ pub fn problems(file: &Path, project: &Value) -> Vec<Problem> {
     validate(project, Some(&exists))
 }
 
-fn problems_json(problems: &[Problem]) -> Value {
+pub fn problems_json(problems: &[Problem]) -> Value {
     Value::Array(problems.iter().map(Problem::to_json).collect())
 }
 
@@ -38,15 +38,6 @@ pub fn save(file: &Path, project: &Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(project).expect("a JSON value prints") + "\n";
     crate::files::write(&tmp, text.as_bytes())?;
     crate::files::rename(&tmp, file)
-}
-
-/// Save, and say what the project now is: `result` plus its length and remaining problems.
-fn saved(file: &Path, project: &Value, result: Value) -> Result<Value, Failure> {
-    save(file, project)?;
-    let mut out = result.as_object().cloned().unwrap_or_default();
-    out.insert("duration".into(), json!(duration_of(project)));
-    out.insert("problems".into(), problems_json(&problems(file, project)));
-    Ok(Value::Object(out))
 }
 
 /// `a=1 b.c="x"` as {a: 1, b: {c: "x"}}. Values are JSON when they parse, else text.
@@ -72,7 +63,7 @@ pub fn assignments(pairs: &[String]) -> Result<Map<String, Value>, String> {
 }
 
 /// Text fields keep what was typed: `text=2024` stays the text "2024", not the number.
-fn coerce(kind: &str, fields: &mut Map<String, Value>) {
+pub fn coerce(kind: &str, fields: &mut Map<String, Value>) {
     for (key, schema) in clip_fields()[kind].as_object().into_iter().flatten() {
         if schema["type"] == "string"
             && let Some(v) = fields.get_mut(key)
@@ -101,7 +92,7 @@ pub fn check(path: &Path) -> Result<Value, Failure> {
 
 pub fn fields(kind: Option<&str>) -> Result<Value, Failure> {
     match kind {
-        None => Ok(json!({ "project": project_fields(), "clips": clip_fields(), "every_clip": { "id": "unique; given or made", "type": p::CLIP_TYPES.join(" | ") } })),
+        None => Ok(json!({ "project": project_fields(), "clips": clip_fields(), "every_clip": { "id": "unique; given or made", "type": p::CLIP_TYPES.join(" | ") }, "edits": super::edit::list() })),
         Some(k) if p::CLIP_TYPES.contains(&k) => Ok(json!({ k: clip_fields()[k] })),
         Some(k) => Err(format!("no clip type \"{k}\" (types: {})", p::CLIP_TYPES.join(", ")).into()),
     }
@@ -117,67 +108,10 @@ pub fn probe_media(media: &Path, fps: u64) -> Result<Value, Failure> {
     Ok(out)
 }
 
-pub fn add_track(path: &Path, id: Option<&str>, name: Option<&str>, index: Option<usize>) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    let (project, track) = p::add_track(&project, id, name, index)?;
-    saved(&file, &project, json!({ "track": track }))
-}
-
-/// Add a clip. Fields come from `key=value` pairs (`assignments`) or the Studio's JSON.
-pub fn add(path: &Path, track: &str, mut fields: Map<String, Value>) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    let kind = fields.get("type").and_then(Value::as_str).filter(|k| p::CLIP_TYPES.contains(k)).map(str::to_string);
-    let kind = kind.ok_or_else(|| format!("add needs type=<{}>", p::CLIP_TYPES.join("|")))?;
-    coerce(&kind, &mut fields);
-    if !fields.contains_key("duration")
-        && (kind == "video" || kind == "audio")
-        && let Some(src) = fields.get("src").and_then(Value::as_str)
-        && let Some(seconds) = probe(&file.parent().unwrap_or(Path::new("")).join(src))?.seconds
-    {
-        let fps = p::int(&project["fps"], 1).unwrap_or(30);
-        let trim = fields.get("trim").and_then(|t| p::int(t, 0)).unwrap_or(0);
-        fields.insert("duration".into(), json!(frames_in(seconds, fps).saturating_sub(trim)));
-    }
-    if !fields.contains_key("duration") {
-        return Err(format!("add needs duration=<frames> for a {kind} clip").into());
-    }
-    let (project, clip) = p::add_clip(&project, track, &fields)?;
-    saved(&file, &project, json!({ "clip": clip }))
-}
-
-/// Change a clip, a track, or the project (`target` "project").
-pub fn set(path: &Path, target: &str, mut fields: Map<String, Value>) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    if target == "project" {
-        let project = p::update_project(&project, &fields)?;
-        return saved(&file, &project, json!({ "project": "updated" }));
-    }
-    if p::tracks(&project).iter().any(|t| t["id"] == json!(target)) {
-        let (project, track) = p::update_track(&project, target, &fields)?;
-        return saved(&file, &project, json!({ "track": track }));
-    }
-    let (t, c) = p::find(&project, target)?;
-    coerce(project["tracks"][t]["clips"][c]["type"].as_str().unwrap_or(""), &mut fields);
-    let (project, clip) = p::update_clip(&project, target, &fields)?;
-    saved(&file, &project, json!({ "clip": clip }))
-}
-
-pub fn move_clip(path: &Path, clip: &str, start: Option<u64>, track: Option<&str>) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    let (project, clip) = p::move_clip(&project, clip, start, track)?;
-    saved(&file, &project, json!({ "clip": clip }))
-}
-
-pub fn split(path: &Path, clip: &str, at: u64) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    let (project, (a, b)) = p::split_clip(&project, clip, at)?;
-    saved(&file, &project, json!({ "clips": [a, b] }))
-}
-
-pub fn remove(path: &Path, id: &str) -> Result<Value, Failure> {
-    let (file, project) = load(path)?;
-    let project = p::remove(&project, id)?;
-    saved(&file, &project, json!({ "removed": id }))
+/// What is on the timeline, or what plays at frame `at`.
+pub fn timeline(path: &Path, at: Option<u64>) -> Result<Value, Failure> {
+    let (_, project) = load(path)?;
+    Ok(p::timeline(&project, at))
 }
 
 /// Where renders and stills go by default: `out/` next to the project, named after it.
@@ -222,14 +156,19 @@ pub struct RenderArgs<'a> {
     pub scale: f64,
     /// Paint a scale below 1 at its own size (see `render::Scaling::small`).
     pub small_paint: bool,
+    /// Draw every frame, also those an earlier render kept.
+    pub fresh: bool,
 }
 
 pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let prepared = prepare(path, |duration| Ok((0, duration)))?;
     let (dir, name) = out_dir(path);
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
-    let (workers, why) = (args.workers)(prepared.duration as u32)?;
-    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers, workers_why: why, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint }))?)
+    let out = std::path::absolute(&out).unwrap_or(out);
+    Ok(with_page(&prepared, |page| {
+        let pieces = crate::project::pieces::plan(&prepared, &out, args.fresh)?;
+        render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers: args.workers, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint, pieces: Some(&pieces) })
+    })?)
 }
 
 #[cfg(test)]
