@@ -129,6 +129,7 @@ pub fn shrink(bgra: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
 
 #[allow(clippy::single_range_in_vec_init)] // one range of frames, not a list of numbers
 pub fn run(opts: Options) -> Result<Value, String> {
+    crate::engine::close_kept();
     let page = &opts.page;
     // yuv420p video, which every player supports, needs even sizes.
     if page.width % 2 == 1 || page.height % 2 == 1 {
@@ -320,18 +321,34 @@ impl Drop for Kept<'_> {
     }
 }
 
-/// `karka still`: frame `frame` of the page as a PNG.
-pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool, scale: f64) -> Result<Value, String> {
-    let scaling = Scaling::new(page.width, page.height, scale)?;
-    let loaded = load(page, None)?;
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu, scale: scaling.device, report: false };
-    let mut pixels = crate::engine::render_frame(&job, frame)?;
-    if scaling.resizes(page.width, page.height) {
-        pixels = shrink(&pixels, scaling.painted(page.width, page.height), (scaling.width, scaling.height));
+/// `karka still`: frames of the page as PNGs. `out` gives each frame's file.
+pub fn stills(page: &Page, frames: &[u32], out: &dyn Fn(u32) -> PathBuf, gpu: bool, scale: f64) -> Result<Vec<Value>, String> {
+    if let Some(frame) = frames.iter().find(|f| **f >= page.frames) {
+        return Err(format!("frame {frame} is past the last frame ({})", page.frames.saturating_sub(1)));
     }
-    create_parent(out)?;
-    write_png(out, scaling.width, scaling.height, &pixels)?;
-    Ok(json!({ "png": out, "frame": frame, "width": scaling.width, "height": scaling.height, "scale": scale }))
+    let scaling = Scaling::new(page.width, page.height, scale)?;
+    let loaded = load(page, Some(&frames.iter().map(|f| *f..f + 1).collect::<Vec<_>>()))?;
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: frames.len() as u32, workers: 1, gpu, scale: scaling.device, report: false };
+    let mut done = 0;
+    let rendered = crate::engine::render_kept(&job, |n, pixels| {
+        let out = out(frames[n as usize]);
+        create_parent(&out)?;
+        if scaling.resizes(page.width, page.height) {
+            let pixels = shrink(pixels, scaling.painted(page.width, page.height), (scaling.width, scaling.height));
+            write_png(&out, scaling.width, scaling.height, &pixels)?;
+        } else {
+            write_png(&out, scaling.width, scaling.height, pixels)?;
+        }
+        done = n as usize + 1;
+        Ok(())
+    });
+    // The engine counts the frames of this job; say which of the video's it was.
+    rendered.map_err(|e| match (e.strip_prefix(&format!("frame {done}: ")), frames.get(done)) {
+        (Some(e), Some(frame)) => format!("frame {frame}: {e}"),
+        (None, Some(frame)) if done > 0 => format!("frame {frame}: {e}"),
+        _ => e,
+    })?;
+    Ok(frames.iter().map(|f| json!({ "png": out(*f), "frame": f, "width": scaling.width, "height": scaling.height, "scale": scale })).collect())
 }
 
 /// `karka map`: the page's report after it noted what each project clip (`spans`: its frames) shows.

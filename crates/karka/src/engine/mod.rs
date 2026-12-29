@@ -3,9 +3,12 @@
 //! - `browser`: one offscreen browser in this process, stepped frame by frame.
 //! - `page`: the data URL loaded and the hidden marker row that says which frame a paint shows.
 //! - `worker`: parallel rendering with worker processes, one browser each.
+//! - `kept`: a browser kept open between commands, for stills.
 //! - `probe`: how many workers this machine can run.
 
 mod browser;
+#[cfg(unix)]
+mod kept;
 mod page;
 pub mod probe;
 mod worker;
@@ -114,7 +117,13 @@ pub struct Job<'a> {
 pub fn run_subprocess() -> Option<i32> {
     // CEF's own processes carry --type=... (and inherit KARKA_WORKER, so check --type first).
     if !std::env::args().any(|a| a.starts_with("--type=")) {
-        return std::env::var_os(worker::WORKER_ENV).is_some().then(worker::run_worker);
+        let role = std::env::var(worker::WORKER_ENV).ok()?;
+        #[cfg(unix)]
+        if let Some(gpu) = kept::role(&role) {
+            return Some(kept::serve(gpu));
+        }
+        let _ = role;
+        return Some(worker::run_worker());
     }
     browser::run_cef_subprocess()
 }
@@ -182,6 +191,24 @@ pub fn render_frame(job: &Job, n: u32) -> Result<Vec<u8>, String> {
         Ok(())
     })?;
     Ok(pixels)
+}
+
+/// Render `job` for a few pictures: like `render` with one worker, but in a browser that stays open
+/// for the next call, also one from another process (see `kept`). `on_frame` may be called again
+/// from frame 0, when that browser goes away halfway.
+pub fn render_kept(job: &Job, mut on_frame: impl FnMut(u32, &[u8]) -> Result<(), String>) -> Result<(), String> {
+    check(job)?;
+    #[cfg(unix)]
+    if let Some(result) = kept::render(job, &mut on_frame) {
+        return result;
+    }
+    worker::render_apart(job, on_frame)
+}
+
+/// Close the browsers kept open for stills, if any: a render wants the memory.
+pub fn close_kept() {
+    #[cfg(unix)]
+    kept::close();
 }
 
 /// Sizes and lengths the engine can render.

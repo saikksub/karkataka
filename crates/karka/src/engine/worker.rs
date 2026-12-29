@@ -33,6 +33,11 @@ where
     })
 }
 
+/// Render `job` in one new process and call `on_frame` for each frame, in order.
+pub(super) fn render_apart(job: &Job, on_frame: impl FnMut(u32, &[u8]) -> Result<(), String>) -> Result<(), String> {
+    render_parallel(job, 1, on_frame).map(|_| ())
+}
+
 /// Frames per second of `job` painting `warmup + timed` consecutive frames from the middle of the
 /// video, in one worker. Only the last `timed` count: Chromium's start and the GPU's first slow
 /// frames are left out.
@@ -112,10 +117,9 @@ fn spawn_worker(exe: &Path, job: &Job, worker: u32, workers: u32) -> Result<(Chi
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start render worker: {e}"))?;
-    let header = format!("{} {} {} {worker} {workers} {} {}\n", job.width, job.height, job.frames, u8::from(job.gpu), job.scale);
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
-    let sent = stdin.write_all(header.as_bytes()).and_then(|()| stdin.write_all(job.url.as_bytes()));
+    let sent = write_job(&mut stdin, job, worker, workers);
     drop(stdin);
     if let Err(e) = sent {
         let _ = child.kill();
@@ -123,20 +127,35 @@ fn spawn_worker(exe: &Path, job: &Job, worker: u32, workers: u32) -> Result<(Chi
         return Err(format!("cannot send the job to a render worker: {e}"));
     }
 
-    let mut stdout = BufReader::new(stdout);
+    Ok((child, read_records(stdout, job)))
+}
+
+/// Send a job to a worker: it renders frames `first, first + step, ...`. The page's URL runs to
+/// the end of the stream.
+pub(super) fn write_job(w: &mut impl Write, job: &Job, first: u32, step: u32) -> std::io::Result<()> {
+    // Every worker's page would make the same report: only the first worker asks for it.
+    let report = job.report && first == 0;
+    let header = format!("{} {} {} {first} {step} {} {} {}\n", job.width, job.height, job.frames, u8::from(job.gpu), u8::from(report), job.scale);
+    w.write_all(header.as_bytes())?;
+    w.write_all(job.url.as_bytes())
+}
+
+/// The records a worker sends for `job`, read on a thread of their own.
+pub(super) fn read_records(from: impl Read + Send + 'static, job: &Job) -> Inbox {
+    let mut from = BufReader::new(from);
     let g = super::Geometry::new(job.width, job.height, job.scale);
     let len = g.width * g.height * 4;
     let (tx, rx) = sync_channel(2);
     std::thread::spawn(move || {
         // End of stream (worker done or dead) ends the channel; collect reports it if early.
-        while let Ok(record) = read_record(&mut stdout, len) {
+        while let Ok(record) = read_record(&mut from, len) {
             let failed = record.is_err();
             if tx.send(record).is_err() || failed {
                 return;
             }
         }
     });
-    Ok((child, rx))
+    rx
 }
 
 fn read_record(r: &mut impl Read, len: usize) -> std::io::Result<Record> {
@@ -167,20 +186,26 @@ fn read_u32(r: &mut impl Read) -> std::io::Result<u32> {
 
 /// The render worker side: read the job from stdin, stream frames (or an error) to stdout.
 pub(crate) fn run_worker() -> i32 {
-    let mut stdin = BufReader::new(std::io::stdin().lock());
+    i32::from(!answer(std::io::stdin().lock(), std::io::stdout(), |job, first, step, send| browser::render_in_process(job, first, step, send)))
+}
+
+pub(super) type OnFrame<'a> = &'a mut (dyn FnMut(u32, &[u8]) -> Result<(), String> + Send);
+
+/// Read a job from `from`, `render` it, and send its frames, or the error, to `to`. Whether it worked.
+pub(super) fn answer(from: impl Read, to: impl Write + Send, render: impl FnOnce(&Job, u32, u32, OnFrame) -> Result<Option<String>, String>) -> bool {
+    let mut from = BufReader::new(from);
     let mut header = String::new();
     let mut url = String::new();
-    let parsed = stdin.read_line(&mut header).and_then(|_| stdin.read_to_string(&mut url));
-    // Six whole numbers, then the scale (a fraction when painted small).
+    let parsed = from.read_line(&mut header).and_then(|_| from.read_to_string(&mut url));
+    // Seven whole numbers, then the scale (a fraction when painted small).
     let words: Vec<&str> = header.split_whitespace().collect();
-    let fields: Vec<u32> = words.iter().take(6).filter_map(|f| f.parse().ok()).collect();
-    let scale: Option<f64> = words.get(6).and_then(|f| f.parse().ok());
-    let mut out = BufWriter::new(std::io::stdout());
+    let fields: Vec<u32> = words.iter().take(7).filter_map(|f| f.parse().ok()).collect();
+    let scale: Option<f64> = words.get(7).and_then(|f| f.parse().ok());
+    let mut out = BufWriter::new(to);
     let result = match (parsed, fields.as_slice(), scale) {
-        (Ok(_), &[width, height, frames, first, step, gpu], Some(scale)) if words.len() == 7 => {
-            // Every worker's page would make the same report: only the first worker asks for it.
-            let job = Job { url: &url, width, height, frames, workers: 1, gpu: gpu == 1, scale, report: first == 0 };
-            browser::render_in_process(&job, first, step, |n, pixels| {
+        (Ok(_), &[width, height, frames, first, step, gpu, report], Some(scale)) if words.len() == 8 => {
+            let job = Job { url: &url, width, height, frames, workers: 1, gpu: gpu == 1, scale, report: report == 1 };
+            render(&job, first, step, &mut |n, pixels| {
                 out.write_all(&n.to_le_bytes())
                     .and_then(|()| out.write_all(pixels))
                     .map_err(|e| format!("cannot send frame {n} to the parent: {e}"))
@@ -193,8 +218,7 @@ pub(crate) fn run_worker() -> i32 {
         Ok(None) => Ok(()),
         Err(error) => write_text(&mut out, ERROR_RECORD, error),
     };
-    let _ = out.flush();
-    i32::from(result.is_err())
+    out.flush().is_ok() && result.is_ok()
 }
 
 #[cfg(test)]
@@ -304,12 +328,12 @@ mod tests {
     }
 
     // `cat` stands in for a worker: it echoes the job back. For a 3x1 frame a record is 4 + 12
-    // bytes, and the job header "3 1 1 10 20 1 1\n" is exactly 16 bytes, so it reads back as one record.
+    // bytes, and the job header "3 1 1 1 2 1 0 1\n" is exactly 16 bytes, so it reads back as one record.
     const RECORD: &str = "0000abcdefghijkl";
 
     #[test]
     fn spawn_worker_streams_records_until_end_of_stream() {
-        let (mut child, inbox) = spawn_worker(Path::new("cat"), &job(&RECORD.repeat(2)), 10, 20).unwrap();
+        let (mut child, inbox) = spawn_worker(Path::new("cat"), &job(&RECORD.repeat(2)), 1, 2).unwrap();
         let records: Vec<Record> = inbox.iter().collect();
         assert_eq!(records.len(), 3, "header + 2 records, then end of stream");
         assert_eq!(records[1], Ok((u32::from_le_bytes(*b"0000"), b"abcdefghijkl".to_vec())));
@@ -318,7 +342,7 @@ mod tests {
 
     #[test]
     fn reader_stops_when_nobody_listens() {
-        let (mut child, inbox) = spawn_worker(Path::new("cat"), &job(&RECORD.repeat(10)), 10, 20).unwrap();
+        let (mut child, inbox) = spawn_worker(Path::new("cat"), &job(&RECORD.repeat(10)), 1, 2).unwrap();
         drop(inbox);
         child.wait().unwrap();
     }

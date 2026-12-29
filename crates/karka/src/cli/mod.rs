@@ -313,10 +313,10 @@ enum Command {
     /// One frame as PNG, of a project (folder or .json) or of an .html page
     Still {
         target: PathBuf,
-        /// Frame to render (0 is the first)
-        #[arg(long, default_value_t = 0)]
-        frame: u32,
-        /// PNG file [default: out/<project>-<frame>.png next to the project]
+        /// Frame to render (0 is the first), or several: 0,45,90. Several at once are much faster
+        #[arg(long, value_delimiter = ',', default_value = "0")]
+        frame: Vec<u32>,
+        /// PNG file; {frame} in it stands for the frame [default: out/<project>-{frame}.png next to the project]
         #[arg(long)]
         out: Option<PathBuf>,
         /// Paint on the CPU instead of the GPU
@@ -615,14 +615,24 @@ fn run(command: Command) -> Result<Value, Failure> {
         Command::MoveTrack { project, track, index } => edit::edit(&project, &json!({ "op": "move-track", "track": track, "index": index })),
         Command::Undo { project } => edit::edit(&project, &json!({ "op": "undo" })),
         Command::Redo { project } => edit::edit(&project, &json!({ "op": "redo" })),
-        Command::Still { target, frame, out, software, scale, page } if is_page(&target) => {
-            let out = out.unwrap_or(PathBuf::from("out/still.png"));
-            Ok(page.page(&target).and_then(|p| render::still(&p, frame, &out, !software, scale))?)
-        }
-        Command::Still { target, frame, out, software, scale, page } => {
-            page.none_for_project()?;
-            types::ensure(&crate::project::page::locate(&target).1)?;
-            project::still(&target, frame, out.as_deref(), !software, scale)
+        Command::Still { target, frame: frames, out, software, scale, page } => {
+            let several = frames.len() > 1;
+            let out = out.unwrap_or_else(|| match is_page(&target) {
+                true => PathBuf::from(if several { "out/still-{frame}.png" } else { "out/still.png" }),
+                false => {
+                    let (dir, name) = project::out_dir(&target);
+                    dir.join(format!("{name}-{{frame}}.png"))
+                }
+            });
+            let file = still_file(&out, several)?;
+            let mut stills = if is_page(&target) {
+                render::stills(&page.page(&target)?, &frames, &file, !software, scale)?
+            } else {
+                page.none_for_project()?;
+                types::ensure(&crate::project::page::locate(&target).1)?;
+                project::stills(&target, &frames, &file, !software, scale)?
+            };
+            Ok(if several { json!({ "stills": stills }) } else { stills.remove(0) })
         }
         Command::Render { target, out, progress, fresh, scale, page, engine } => {
             // The bar is for people: JSON progress lines replace it, and pipes never get it.
@@ -688,6 +698,27 @@ fn choose_workers(mode: Mode, workers: Option<u32>, frames: u32, plan: impl FnOn
             Ok((plan.workers, format!("auto; probe: {}", plan.reason)))
         }
     }
+}
+
+/// Each still's file: `out` with the frame's number for `{frame}` in its name.
+fn still_file(out: &Path, several: bool) -> Result<impl Fn(u32) -> PathBuf, String> {
+    let name = out.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if several && !name.contains("{frame}") {
+        return Err(format!("several frames need {{frame}} in the file name of --out, for example still-{{frame}}.png (got \"{name}\")"));
+    }
+    Ok(move |frame: u32| if name.contains("{frame}") { out.with_file_name(name.replace("{frame}", &frame.to_string())) } else { out.to_path_buf() })
+}
+
+#[test]
+fn stills_have_a_file_each() {
+    let file = |out: &str, several| still_file(Path::new(out), several).map(|f| f(45));
+    assert_eq!(file("a/b.png", false).unwrap(), Path::new("a/b.png"));
+    assert_eq!(file("a/f{frame}.png", false).unwrap(), Path::new("a/f45.png"));
+    assert_eq!(file("a/f{frame}.png", true).unwrap(), Path::new("a/f45.png"));
+    assert!(file("a/b.png", true).unwrap_err().contains("{frame}"));
+    let still = |frame: &str| Cli::try_parse_from(["karka", "still", "p", "--frame", frame]);
+    assert!(matches!(still("3,1,2"), Ok(Cli { command: Command::Still { frame, .. }, .. }) if frame == [3, 1, 2]));
+    assert!(still("1,").is_err());
 }
 
 #[test]

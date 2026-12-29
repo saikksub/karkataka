@@ -213,7 +213,7 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 | `move`, `trim`, `split`, `join`, `remove` and the rest | See [Editing the timeline](#editing-the-timeline). |
 | `edit <project> '<json>'` | Any edits as JSON, one or a list, all or nothing. `-` reads them from stdin. |
 | `undo <project>`, `redo <project>` | Walk back and forth through the last 50 changes, whether the CLI, an agent or the Studio made them. |
-| `still <project> [--frame 0] [--out] [--scale 1]` | One frame as PNG (default `out/<name>-<frame>.png` in the project). |
+| `still <project> [--frame 0] [--out] [--scale 1]` | One frame as PNG (default `out/<name>-<frame>.png` in the project), or several: `--frame 0,45,90`. Ask for all the frames you want at once: they are drawn on one page, about 25 a second. The result is then `{"stills": [...]}`, and `--out` needs `{frame}` in its file name (`checks/f{frame}.png`). See [The open browser](#the-open-browser). |
 | `render <project> [--out] [--scale 1] [--progress] [--fresh]` | The MP4, with sound (default `out/<name>.mp4`). Only what changed since the last render is drawn (see below). In a terminal it shows what it is doing and a progress bar (frames, elapsed time, speed, time left) on stderr. `--progress` prints `{"frame": n, "frames": total}` lines to stderr instead, for programs. The result includes `started_at` and `finished_at` (UTC, ISO 8601) and `elapsed_secs` for the whole command. |
 | `studio <project> [--port 4000]` | The Studio, at `http://127.0.0.1:4000/`. |
 | `smoke [--page] [--frames] [--out]` | The engine self-test: renders a 1080x1920 page, checks every frame, and writes `frame0.png` and `smoke.mp4`. |
@@ -226,6 +226,14 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - **Files a scene loads:** karka does not know which ones a scene uses, so a changed or deleted file in the project folder draws every scene again. A new file does not. Nor do notes and programs (`.md`, `.txt`, `.c`, `.h`, `.cpp`, `.py`, `.sh`, `.mjs`, `.csv`), unless the video's scenes load the file by name or make names with its extension (`` `notes/${id}.txt` ``).
 - **`--fresh`** draws every frame again. Use it when a scene shows something karka cannot see change: a page or picture from the web, a file outside the project folder, a system font, a `.json` file it fetches instead of importing, or a file that was missing in the last render.
 - It works with H.264 and H.265 encoders; others draw every frame each time. Old pieces are deleted when they pass 4 GB. Deleting `.karka/pieces/` is always safe.
+
+### The open browser
+
+`karka still` leaves its browser open in the background, so the next still does not wait for Chromium to start. It never shows anything old: every still opens a new page with an empty cache.
+
+- It closes after 5 unused minutes, and when `karka render` starts. `KARKA_KEEP_BROWSER_SECS` changes the time; `0` keeps none open.
+- There is one for each paint mode (GPU, `--software`) and each build of karka. It listens on a socket in `~/.karka/run/` that only you can open.
+- When it is busy or gone, `still` starts a browser of its own, as it does on Windows.
 
 ### What is inside a scene
 
@@ -402,6 +410,7 @@ tests/examples/c-quiz.sh
 tests/examples/timeline.sh
 tests/examples/reuse.sh
 tests/examples/map.sh
+tests/examples/stills.sh
 ```
 
 To add a scene, add `tests/scenes/<name>.html`. It defines `window.scene = (n) => { ... }`, which draws frame `n` into `#stage` (it may return a promise), and calls `fail("why")` if it cannot run. The harness (`_head.html`, `_tail.html`) adds the frame-number cells.
@@ -469,7 +478,7 @@ fn main() -> Result<(), String> {
 }
 ```
 
-Frames arrive in order, as raw BGRA pixels, on a separate thread. `render` returns the page's audio report, if it made one. `karka::engine::render_frame(&job, n)` renders only frame `n`.
+Frames arrive in order, as raw BGRA pixels, on a separate thread. `render` returns the page's audio report, if it made one. `karka::engine::render_frame(&job, n)` renders only frame `n`. A program can start Chromium only once, so it can call `render` with one worker, or `render_frame`, once; `render_kept` uses a browser in another process and has no such limit.
 
 **Building it:** set `CEF_PATH` to a CEF folder from `scripts/fetch-cef.sh`. The `cef` crate's own download is broken right now. On Linux, also add that folder to `LD_LIBRARY_PATH`. On macOS your program must run from an `.app` bundle with a helper binary; copy `crates/karka/src/bin/karka_helper.rs`, `bundle-karka.rs` and the `[package.metadata.cef.bundle]` section of `crates/karka/Cargo.toml`.
 
@@ -496,7 +505,7 @@ examples/
   edit/                    A 16:9 edit: footage, logo, title, music (make-media.sh makes the media)
   c-quiz/                  A 9:16 quiz short: one scene clip (scenes/Quiz.tsx)
 tests/scenes/            Animation pages rendered in every mode
-tests/examples/          End-to-end tests: edit.sh (an agent's workflow), timeline.sh, reuse.sh, map.sh and c-quiz.sh
+tests/examples/          End-to-end tests: edit.sh (an agent's workflow), timeline.sh, reuse.sh, map.sh, stills.sh and c-quiz.sh
 bench/                   Benchmark against Remotion
 scripts/                 install.sh, fetch-cef.sh, coverage.sh
 next-action-item.md      What we are doing next, and what is blocked

@@ -25,7 +25,7 @@ Run the slower checks only when the change touches the engine or rendering:
 ```bash
 cargo run -p karka --bin bundle-karka -- --release     # rebuild target/bundle/karka.app (deletes the old one first)
 MODES="gpu software" FRAMES=60 tests/scenes/run.sh <scene>   # quick; the full run is ~5 min
-tests/examples/edit.sh; tests/examples/timeline.sh; tests/examples/c-quiz.sh; tests/examples/reuse.sh; tests/examples/map.sh   # end to end, ~2 min
+tests/examples/edit.sh; tests/examples/timeline.sh; tests/examples/c-quiz.sh; tests/examples/reuse.sh; tests/examples/map.sh; tests/examples/stills.sh   # end to end, ~2 min
 ```
 
 `render` reuses pieces of earlier renders. What a frame depends on is listed in `project/pieces.rs` (`looks`): when the player (`packages/player`) draws something new, or draws it from somewhere new, add it there, or old frames stay in the video. `reuse.sh` checks it.
