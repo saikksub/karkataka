@@ -11,7 +11,8 @@
 //! Edits go through the same code as the CLI, so the rules are the same.
 
 use super::Failure;
-use super::project::{self as commands, load, problems, save};
+use super::edit::{self as commands, commit};
+use super::project::{load, out_dir, problems};
 use crate::project::page::{Media, annotate, code_files, html, locate, packages, sources};
 use crate::project::{Problem, clip_fields, project_fields, validate};
 use serde_json::{Value, json};
@@ -201,28 +202,18 @@ impl Studio {
             return Err(Failure { error: "not saved: the project has problems".into(), problems });
         }
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        save(&self.file, &project)?;
+        // Kept for undo too, unless the file on disk cannot be read any more.
+        let before = load(&self.file).map_or_else(|_| project.clone(), |(_, before)| before);
+        commit(&self.file, &before, &project)?;
         drop(_guard);
         self.state()
     }
 
-    /// One edit, as the CLI would make it: {"op": "add" | "set" | "move" | "split" | "remove" | "add-track", ...}.
+    /// One edit or a list, as `karka edit` makes them: {"op": "split", "clip": "a", "at": 40}.
     fn edit(&self, body: &[u8]) -> Result<Value, Failure> {
-        let edit: Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
-        let s = |k: &str| edit[k].as_str();
-        let fields = || edit["fields"].as_object().cloned().unwrap_or_default();
-        let need = |k: &str| s(k).ok_or_else(|| Failure::from(format!("this edit needs \"{k}\"")));
+        let edits: Value = serde_json::from_slice(body).map_err(|e| format!("the body is not JSON: {e}"))?;
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let file = &self.file;
-        let result = match s("op").unwrap_or("") {
-            "add" => commands::add(file, need("track")?, fields())?,
-            "set" => commands::set(file, need("target")?, fields())?,
-            "move" => commands::move_clip(file, need("clip")?, edit["start"].as_u64(), s("track"))?,
-            "split" => commands::split(file, need("clip")?, edit["at"].as_u64().ok_or_else(|| Failure::from("this edit needs \"at\"".to_string()))?)?,
-            "remove" => commands::remove(file, need("id")?)?,
-            "add-track" => commands::add_track(file, s("id"), s("name"), edit["index"].as_u64().map(|i| i as usize))?,
-            op => return Err(format!("no edit \"{op}\" (add, set, move, split, remove, add-track)").into()),
-        };
+        let result = commands::edit(&self.file, &edits)?;
         drop(_guard);
         let mut state = self.state()?;
         state["result"] = result;
@@ -335,7 +326,7 @@ impl Studio {
         let _ = child.wait();
         let result: Value = out.lines().last().and_then(|l| serde_json::from_str(l).ok()).unwrap_or(Value::Null);
         let event = if result["ok"] == true {
-            let (dir, name) = commands::out_dir(&self.file);
+            let (dir, name) = out_dir(&self.file);
             let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             json!({ "type": "done", "url": format!("{}?t={stamp}", self.url(&dir.join(format!("{name}.mp4")))), "result": result["result"] })
         } else {
@@ -402,6 +393,7 @@ fn decode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::project::save;
     use std::io::Read;
 
     /// A project folder with a video, a scene and a text clip, and a fake karka for renders.
@@ -528,8 +520,13 @@ mod tests {
         assert_eq!(refused["problems"][0]["path"], "tracks[2]");
         assert_eq!(edit(json!({ "op": "split", "clip": "t" })).1["error"], "this edit needs \"at\"");
         assert_eq!(edit(json!({ "op": "remove" })).1["error"], "this edit needs \"id\"");
-        assert_eq!(edit(json!({ "op": "fly" })).1["error"], "no edit \"fly\" (add, set, move, split, remove, add-track)");
+        assert_eq!(edit(json!({ "op": "fly" })).1["error"], "no edit \"fly\" (add, set, move, shift, trim, roll, slip, slide, split, cut, join, remove, lift, extract, insert-gap, close-gaps, copy, detach-audio, freeze, add-track, move-track, undo, redo)");
         assert!(get_json(addr, "POST", "/api/edit", "{").1["error"].as_str().unwrap().starts_with("the body is not JSON"));
+        // A list is one change, and undo takes it back.
+        let listed = edit(json!([{ "op": "cut", "at": 5 }, { "op": "extract", "from": 0, "to": 5 }])).1;
+        assert_eq!(listed["result"]["results"].as_array().unwrap().len(), 2);
+        assert_ne!(listed["project"], after["project"]);
+        assert_eq!(edit(json!({ "op": "undo" })).0, 200);
         // Replace (undo): a valid project is saved, a broken one is not.
         let mut project = after["project"].clone();
         project["tracks"][0]["clips"][0]["duration"] = json!(7);

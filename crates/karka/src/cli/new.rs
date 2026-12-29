@@ -1,7 +1,8 @@
 //! `karka new` and `karka scene`: a project folder to start from, and scene files to edit.
 
 use super::Failure;
-use super::project::{problems, save};
+use super::edit::commit;
+use super::project::{load, problems, save};
 use crate::files;
 use crate::project::{self as p, int};
 use serde_json::{Map, Value, json};
@@ -29,7 +30,11 @@ pub fn new(dir: &Path, settings: &Map<String, Value>, force: bool, empty: bool) 
     write(".gitignore", GITIGNORE)?;
     write("media/.gitkeep", "")?;
     super::types::write(dir)?;
-    save(&file, &project)?;
+    // A project it replaces can be had back with `karka undo`.
+    match load(&file) {
+        Ok((_, before)) => commit(&file, &before, &project)?,
+        Err(_) => save(&file, &project)?,
+    }
     if empty {
         return Ok(json!({ "project": file }));
     }
@@ -61,6 +66,7 @@ fn add_scene(file: &Path, project: &Value, name: &str, track: Option<&str>, dura
         files::write(&path, template.replace("{Name}", name).as_bytes())?;
     }
     // On the given track, else the top one; a project with no tracks gets one.
+    let before = project;
     let mut project = project.clone();
     let track = match track {
         Some(t) => t.to_string(),
@@ -82,7 +88,7 @@ fn add_scene(file: &Path, project: &Value, name: &str, track: Option<&str>, dura
         clip.insert("props".into(), props.clone());
     }
     let (project, clip) = p::add_clip(&project, &track, &clip)?;
-    save(file, &project)?;
+    commit(file, before, &project)?;
     let left: Vec<Value> = problems(file, &project).iter().map(p::Problem::to_json).collect();
     Ok(json!({ "scene": rel, "created": created, "clip": clip, "duration": p::duration_of(&project), "problems": left }))
 }
@@ -113,6 +119,10 @@ mod tests {
         assert!(new(&dir, &Map::new(), false, false).unwrap_err().error.ends_with("exists; pass --force to replace it"));
         assert!(new(&dir, &json!({ "fps": 0 }).as_object().unwrap().clone(), true, false).unwrap_err().error.contains("fps"));
         new(&dir, &Map::new(), true, true).unwrap();
+        // The project it replaced is one undo away.
+        super::super::edit::edit(&dir, &json!({ "op": "undo" })).unwrap();
+        assert_eq!(load(&dir).unwrap().1, project);
+        super::super::edit::edit(&dir, &json!({ "op": "redo" })).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("project.json")).unwrap().matches("\"tracks\": []").count(), 1, "empty: no tracks");
         std::fs::remove_dir_all(dir).unwrap();
     }

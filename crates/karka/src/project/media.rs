@@ -106,6 +106,22 @@ pub fn extract_frames(src: &Path, range: &FrameRange, cache: &Path) -> Result<(P
     Ok((dir, count as u64))
 }
 
+/// Save source frame `frame` (counted at `fps`) of the video `src` as the picture `out`: the frame a
+/// render shows (see `extract_frames`).
+pub fn save_frame(src: &Path, frame: u64, fps: u64, out: &Path) -> Result<(), String> {
+    let at = frame as f64 / fps as f64;
+    run(
+        Command::new(crate::encode::ffmpeg())
+            .args(["-v", "error", "-y", "-ss", &at.to_string(), "-i"])
+            .arg(src)
+            .args(["-frames:v", "1", "-vf", &format!("fps={fps}"), "-update", "1"])
+            .arg(out),
+        "ffmpeg",
+    )?;
+    // Past its end FFmpeg succeeds and writes nothing.
+    if out.is_file() { Ok(()) } else { Err(format!("{} has no frame {frame}", src.display())) }
+}
+
 /// Run a command; its stdout, or its stderr as the error.
 fn run(command: &mut Command, name: &str) -> Result<String, String> {
     let out = command.output().map_err(|e| format!("cannot run {name} ({e}); install FFmpeg and put it on PATH"))?;

@@ -200,14 +200,15 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 | `scene <project> <Name> [--track] [--duration]` | `scenes/<Name>.tsx` from a template (kept if it exists) and a clip that shows it, after the track's last clip. |
 | `show <project>` | The project, its length and its problems. |
 | `validate <project>` | Fails with every problem, if there are any. |
-| `fields [type]` | The fields of each clip type and of the project. |
+| `fields [type]` | The fields of each clip type and of the project, and every edit `karka edit` takes. |
 | `probe <media> [--fps 30]` | Length (in seconds, and in frames at that fps), size, frame rate, and whether there is video, audio or a still image. |
 | `add-track <project> [--id] [--name] [--index]` | A new track, on top unless `--index` says where. |
-| `add <project> --track <id> type=<type> key=value...` | A new clip. With no `start`, it goes after the track's last clip. A video or audio clip with no `duration` gets the rest of the file. |
+| `add <project> --track <id> [--mode insert\|overwrite] [--all] type=<type> key=value...` | A new clip. With no `start`, it goes after the track's last clip. A video or audio clip with no `duration` gets the rest of the file. |
 | `set <project> <clip\|track\|project> key=value...` | Change fields. Objects (`style`, `box`, `props`) are merged; `key=null` removes a field. |
-| `move <project> <clip> [--start <frame>] [--track <id>]` | Move a clip in time, to another track, or both. |
-| `split <project> <clip> --at <frame>` | Cut a clip in two. The second part carries on in the source. |
-| `remove <project> <clip\|track>` | Remove a clip, or a track with its clips. |
+| `timeline <project> [--at <frame>]` | Each track's clips and gaps in order, or only what plays at a frame. |
+| `move`, `trim`, `split`, `join`, `remove` and the rest | See [Editing the timeline](#editing-the-timeline). |
+| `edit <project> '<json>'` | Any edits as JSON, one or a list, all or nothing. `-` reads them from stdin. |
+| `undo <project>`, `redo <project>` | Walk back and forth through the last 50 changes, whether the CLI, an agent or the Studio made them. |
 | `still <project> [--frame 0] [--out] [--scale 1]` | One frame as PNG (default `out/<name>-<frame>.png` in the project). |
 | `render <project> [--out] [--scale 1] [--progress]` | The MP4, with sound (default `out/<name>.mp4`). In a terminal it shows what it is doing and a progress bar (frames, elapsed time, speed, time left) on stderr. `--progress` prints `{"frame": n, "frames": total}` lines to stderr instead, for programs. The result includes `started_at` and `finished_at` (UTC, ISO 8601) and `elapsed_secs` for the whole command. |
 | `studio <project> [--port 4000]` | The Studio, at `http://127.0.0.1:4000/`. |
@@ -231,6 +232,45 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 - Bigger pictures cost time and memory: a frame at `--scale 4` of 1080x1920 is 130 MB.
 
 **Plain web pages.** `still` and `render` also take an `.html` page instead of a project, with `--frames`, `--props <json>`, `--width`, `--height` and `--fps`. karka adds `window.__karka = {props, frames, fps, width, height}` to the page. The page must define `window.__setFrame(n)`, which draws frame `n` and returns a promise if it has to wait.
+
+## Editing the timeline
+
+The edits of a video editor, as commands. They change only `project.json`, and an edit that cannot be made is refused with the reason. Frames are the video's, and a range runs up to, not including, its end. `cut`, `lift`, `extract`, `insert-gap` and `shift --from` work on every track unless `--track` names one.
+
+| Command (after `karka`, before the project) | What it does |
+|---|---|
+| `move <clip> --start <frame>` or `--by <n>` `[--track] [--mode] [--ripple]` | Move a clip in time, to another track, or both. `--ripple` closes the hole it leaves; with `--mode insert` that reorders clips. |
+| `shift <clips...> --by <n>`, `shift --from <frame> --by <n> [--track]` | Move several clips together, or everything from a frame on. |
+| `trim <clip> [--start <frame>] [--end <frame>] [--ripple]` | Move a clip's edges. The source stays in step. |
+| `roll <clip> --at <frame>` | Move the cut between a clip and the next. |
+| `slip <clip> --by <n>` | Play another part of the source in the same place. |
+| `slide <clip> --by <n>` | Move a clip between its neighbours, which get longer or shorter to fit. |
+| `split <clip> --at <frame>`, `cut --at <frame> [--track]` | Cut one clip in two, or every clip across a frame. The second part carries on in the source. |
+| `join <clip> <clip>...` | Make touching parts of one clip a single clip again. |
+| `remove <clip\|track> [--ripple]` | Remove a clip, or a track with its clips. |
+| `lift --from --to [--track]`, `extract --from --to [--track]` | Take out a range of frames; `extract` closes the hole. |
+| `insert-gap --at --frames [--track]`, `close-gaps --track [--at]` | Open or close empty frames. |
+| `copy <clip> [--start] [--track] [--mode]` | A copy of a clip. |
+| `detach-audio <clip> [--track]` | Split a video's sound off into an audio clip, to cut and move on its own. |
+| `freeze <clip> --at <frame> --frames <n>` | Hold a frame of a video, then play on. The picture is saved next to the video. |
+| `move-track <track> --index <n>` | Move a track to another layer. |
+
+- **Where a clip lands on others** (`add`, `move`, `copy`): refused by default. `--mode insert` moves later clips right, cutting one that is in the way. `--mode overwrite` cuts away what is underneath.
+- **Other tracks** stay as they are when an edit ripples or inserts. `--all` moves later clips on every track too, so titles and sound stay in step.
+- **The end of the file:** `trim`, `roll`, `slip` and `slide` refuse to play a clip past the end of its source.
+- **Scene clips** count frames from their own start, so the second part of a split scene starts its animation again.
+
+**For agents: `karka edit`.** Every edit is also JSON, with the same names: `{"op": "<command>", ...}`. A list is saved only if all of it works, later edits see what earlier ones did, and one `undo` takes it all back. Give new clips an `id` to use them later in the list. `karka fields --json` lists every edit with its arguments.
+
+```bash
+karka edit . --json '[
+  {"op": "split", "clip": "video-1", "at": 90, "id": "answer"},
+  {"op": "extract", "from": 60, "to": 90},
+  {"op": "add", "track": "V1", "mode": "insert", "fields": {"type": "color", "color": "black", "start": 60, "duration": 15}}
+]'
+```
+
+The result's `changes` lists the clips that were added, changed (with their new place) and removed. While `karka studio` runs, `POST /api/edit` takes the same JSON. In Rust, the same edits are functions from one project to the next in `karka::project`.
 
 ## Studio
 
@@ -438,6 +478,7 @@ next-action-item.md      What we are doing next, and what is blocked
 - [x] Audio mixed into the MP4: video sound, audio clips, `<Audio>` in scenes
 - [x] Studio: preview, multi-track timeline with drag, split and undo, inspector, live reload of scenes and of agent edits, render with progress
 - [x] On crates.io as `karka` (library)
+- [x] Timeline edits for agents: insert, overwrite, ripple, trim, roll, slip, slide, lift, extract, join, detached audio, freeze frames, undo; as commands and as JSON lists
 - [ ] Install without building: a prebuilt `karka.app` with CEF inside, then Homebrew
 - [ ] Keyframes: values that change over a clip (position, scale, volume) beyond fades
 - [ ] Transitions between clips, speed changes, trimming by dragging clip edges in the Studio

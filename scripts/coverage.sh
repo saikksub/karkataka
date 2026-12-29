@@ -155,6 +155,24 @@ ok k still "$P" --frame 12
 ok k still "$P/project.json" --frame 3 --out "$out/r/project-still.png"
 ok k render "$P" --progress
 ok k render "$P" --software --mode multi --workers 2 --out "$out/r/project-multi.mp4"
+ok k move-track "$P" T1 --index 0
+ok k cut "$P" --at 22
+ok k join "$P" text-1 text-2
+ok k copy "$P" text-1 --id again
+ok k shift "$P" again --by 1
+ok k slide "$P" again --by -1
+ok k remove "$P" again
+ok k roll "$P" video-1 --at 6
+ok k slip "$P" video-1 --by -1
+ok k lift "$P" --from 100 --to 101
+ok k extract "$P" --from 100 --to 101
+ok k insert-gap "$P" --at 100 --frames 1
+ok k close-gaps "$P" --track V1
+ok k freeze "$P" video-1 --at 2 --frames 1
+ok k undo "$P"
+ok k redo "$P"
+ok k undo "$P"
+tests/examples/timeline.sh
 echo "project commands ok"
 expect_error new "$P"
 expect_error scene "$P" lower
@@ -168,6 +186,7 @@ expect_error set "$P" text-1 size=3
 expect_error move "$P" nope --start 1
 expect_error split "$P" video-1 --at 0
 expect_error remove "$P" nope
+expect_error edit "$P" "{"
 expect_error still "$P" --frame 30
 expect_error render "$P" --width 1280
 expect_error show "$out/missing-project"

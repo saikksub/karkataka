@@ -1,6 +1,7 @@
 //! Edits to a project. Each returns a new project and leaves the old one alone (for undo), and
 //! refuses an edit that would break the project, saying why.
 
+use super::timeline::{Mode, cut, every_track, make_room, shift_later};
 use super::model::{Problem, PROJECT_SETTINGS, TRACK_SETTINGS, VERSION, clip_fields, int, validate};
 use serde_json::{Map, Value, json};
 
@@ -12,7 +13,7 @@ pub struct EditError {
 }
 
 impl EditError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(super) fn new(message: impl Into<String>) -> Self {
         Self { message: message.into(), problems: Vec::new() }
     }
 }
@@ -63,6 +64,11 @@ pub fn update_track(project: &Value, id: &str, patch: &Map<String, Value>) -> Ed
 
 /// Add a clip to a track. No `id`: one is made. No `start`: after the track's last clip.
 pub fn add_clip(project: &Value, track_id: &str, clip: &Map<String, Value>) -> Edited<Value> {
+    place_clip(project, track_id, clip, None, false)
+}
+
+/// `add_clip`, making room first when there is a `mode` (on every track with `all`).
+pub fn place_clip(project: &Value, track_id: &str, clip: &Map<String, Value>, mode: Option<Mode>, all: bool) -> Edited<Value> {
     edit(project, |p| {
         let t = track_index(p, track_id)?;
         let mut added = clip.clone();
@@ -70,11 +76,11 @@ pub fn add_clip(project: &Value, track_id: &str, clip: &Map<String, Value>) -> E
             let end = p["tracks"][t]["clips"].as_array().into_iter().flatten().map(end_of).max().unwrap_or(0);
             added.insert("start".into(), json!(end));
         }
-        if !added.contains_key("id") {
-            let kind = added.get("type").and_then(Value::as_str).unwrap_or("clip").to_string();
-            added.insert("id".into(), json!(new_id(p, &kind)));
+        let mut added = Value::Object(added);
+        make_room(p, t, &added, mode, all);
+        if added.get("id").is_none() {
+            added["id"] = json!(new_id(p, added["type"].as_str().unwrap_or("clip")));
         }
-        let added = Value::Object(added);
         clips_mut(p, t).push(added.clone());
         sort(p);
         Ok(added)
@@ -121,63 +127,39 @@ pub fn update_clip(project: &Value, id: &str, patch: &Map<String, Value>) -> Edi
     })
 }
 
-/// Move a clip to another start frame, another track, or both.
-pub fn move_clip(project: &Value, id: &str, start: Option<u64>, track: Option<&str>) -> Edited<Value> {
-    edit(project, |p| {
-        let (t, c) = find(p, id)?;
-        if let Some(start) = start {
-            p["tracks"][t]["clips"][c]["start"] = json!(start);
-        }
-        let mut moved = p["tracks"][t]["clips"][c].clone();
-        if let Some(target) = track.filter(|&target| p["tracks"][t]["id"] != json!(target)) {
-            let to = track_index(p, target)?;
-            moved = clips_mut(p, t).remove(c);
-            clips_mut(p, to).push(moved.clone());
-        }
-        sort(p);
-        Ok(moved)
-    })
-}
-
 /// Cut a clip in two at video frame `at`. The second part plays on in the source where the
-/// first stopped (its trim moves on); fades stay at the outer ends.
-pub fn split_clip(project: &Value, id: &str, at: u64) -> Edited<(Value, Value)> {
+/// first stopped (its trim moves on); fades stay at the outer ends. `new`: the second part's id.
+pub fn split_clip(project: &Value, id: &str, at: u64, new: Option<&str>) -> Edited<(Value, Value)> {
     edit(project, |p| {
         let (t, c) = find(p, id)?;
         let clip = &p["tracks"][t]["clips"][c];
-        let (start, duration) = (int(&clip["start"], 0).unwrap_or(0), int(&clip["duration"], 0).unwrap_or(0));
-        if at <= start || at >= start + duration {
-            let (first, last) = (start + 1, (start + duration).saturating_sub(1));
+        let (start, end) = (start_of(clip), end_of(clip));
+        if at <= start || at >= end {
+            let (first, last) = (start + 1, end.saturating_sub(1));
             return Err(EditError::new(format!("split frame must be inside the clip, from {first} to {last} (got {at})")));
         }
-        let first = at - start;
-        let kind = clip["type"].as_str().unwrap_or("clip").to_string();
-        let mut second = clip.clone();
-        second["id"] = json!(new_id(p, &kind));
-        second["start"] = json!(at);
-        second["duration"] = json!(duration - first);
-        second.as_object_mut().expect("clips are objects").remove("fadeIn");
-        if kind == "video" || kind == "audio" {
-            second["trim"] = json!(int(&second["trim"], 0).unwrap_or(0) + first);
-        }
-        let head = &mut p["tracks"][t]["clips"][c];
-        head["duration"] = json!(first);
-        head.as_object_mut().expect("clips are objects").remove("fadeOut");
-        let head = head.clone();
-        clips_mut(p, t).insert(c + 1, second.clone());
-        Ok((head, second))
+        let second = cut(p, t, c, at, new);
+        Ok((p["tracks"][t]["clips"][c].clone(), second))
     })
 }
 
-/// Remove a clip, or a track with its clips.
-pub fn remove(project: &Value, id: &str) -> Result<Value, EditError> {
+/// Remove a clip, or a track with its clips. `ripple`: later clips on the track (on every track
+/// with `all`) move back to close the hole.
+pub fn remove(project: &Value, id: &str, ripple: bool, all: bool) -> Result<Value, EditError> {
     edit(project, |p| {
         if let Ok(t) = track_index(p, id) {
+            if ripple {
+                return Err(EditError::new(format!("\"{id}\" is a track; only removing a clip can ripple")));
+            }
             p["tracks"].as_array_mut().expect("track_index found a list").remove(t);
             return Ok(());
         }
         let (t, c) = find(p, id)?;
-        clips_mut(p, t).remove(c);
+        let clip = clips_mut(p, t).remove(c);
+        if ripple {
+            let tracks = if all { every_track(p) } else { vec![t] };
+            shift_later(p, &tracks, end_of(&clip), start_of(&clip) as i64 - end_of(&clip) as i64)?;
+        }
         Ok(())
     })
     .map(|(p, ())| p)
@@ -194,7 +176,7 @@ pub fn find(project: &Value, id: &str) -> Result<(usize, usize), EditError> {
     Err(EditError::new(format!("no clip \"{id}\" (clips: {})", if ids.is_empty() { "none".to_string() } else { ids.join(", ") })))
 }
 
-fn track_index(project: &Value, id: &str) -> Result<usize, EditError> {
+pub(super) fn track_index(project: &Value, id: &str) -> Result<usize, EditError> {
     let tracks = project["tracks"].as_array().map(Vec::as_slice).unwrap_or_default();
     tracks.iter().position(|t| t["id"] == json!(id)).ok_or_else(|| {
         let ids: Vec<&str> = tracks.iter().filter_map(|t| t["id"].as_str()).collect();
@@ -202,16 +184,20 @@ fn track_index(project: &Value, id: &str) -> Result<usize, EditError> {
     })
 }
 
-fn clips_mut(project: &mut Value, track: usize) -> &mut Vec<Value> {
+pub(super) fn clips_mut(project: &mut Value, track: usize) -> &mut Vec<Value> {
     project["tracks"][track]["clips"].as_array_mut().expect("validate keeps clips a list")
 }
 
-fn end_of(clip: &Value) -> u64 {
-    int(&clip["start"], 0).unwrap_or(0) + int(&clip["duration"], 0).unwrap_or(0)
+pub(super) fn start_of(clip: &Value) -> u64 {
+    int(&clip["start"], 0).unwrap_or(0)
+}
+
+pub(super) fn end_of(clip: &Value) -> u64 {
+    start_of(clip) + int(&clip["duration"], 0).unwrap_or(0)
 }
 
 /// Keep each track's clips in time order.
-fn sort(project: &mut Value) {
+pub(super) fn sort(project: &mut Value) {
     let tracks = project["tracks"].as_array_mut().into_iter().flatten();
     for clips in tracks.filter_map(|t| t["clips"].as_array_mut()) {
         clips.sort_by_key(|c| int(&c["start"], 0).unwrap_or(0));
@@ -242,7 +228,7 @@ fn without_nulls(value: &Value) -> Value {
 }
 
 /// `type-N` with the first N not taken by a track or clip.
-fn new_id(project: &Value, kind: &str) -> String {
+pub(super) fn new_id(project: &Value, kind: &str) -> String {
     let taken: std::collections::HashSet<&str> = project["tracks"]
         .as_array()
         .into_iter()
@@ -254,7 +240,13 @@ fn new_id(project: &Value, kind: &str) -> String {
 }
 
 /// Run `change` on a copy; refuse it if it adds problems (problems already there are not its fault).
-fn edit<T>(project: &Value, change: impl FnOnce(&mut Value) -> Result<T, EditError>) -> Edited<T> {
+pub(super) fn edit<T>(project: &Value, change: impl FnOnce(&mut Value) -> Result<T, EditError>) -> Edited<T> {
+    // The edits below count on lists of clip objects; a file broken by hand may not have them.
+    for (t, track) in super::model::tracks(project).iter().enumerate() {
+        if !track["clips"].as_array().is_some_and(|clips| clips.iter().all(Value::is_object)) {
+            return Err(EditError::new(format!("tracks[{t}].clips must be a list of clip objects; fix the project file first")));
+        }
+    }
     let mut draft = project.clone();
     let result = change(&mut draft)?;
     check(&draft, &validate(project, None))?;
@@ -349,37 +341,25 @@ mod tests {
     }
 
     #[test]
-    fn move_clip_changes_start_and_track() {
-        let (p, _) = move_clip(&edit_project(), "video-1", Some(12), None).unwrap();
-        assert_eq!(clip(&p, "video-1")["start"], 12);
-        let (p, moved) = move_clip(&p, "video-1", Some(0), Some("track-1")).unwrap();
-        assert_eq!(moved["start"], 0);
-        assert_eq!(find(&p, "video-1").unwrap(), (1, 0));
-        assert_eq!(p["tracks"][0]["clips"], json!([]));
-        assert!(move_clip(&p, "video-1", None, Some("nope")).unwrap_err().message.starts_with("no track"));
-        assert_eq!(move_clip(&p, "video-1", None, Some("track-1")).unwrap().0, p, "same track: nothing moves");
-    }
-
-    #[test]
     fn split_clip_cuts_a_clip_and_the_second_part_plays_on() {
-        let (p, (a, b)) = split_clip(&edit_project(), "video-1", 40).unwrap();
+        let (p, (a, b)) = split_clip(&edit_project(), "video-1", 40, None).unwrap();
         assert_eq!((&a["id"], &a["start"], &a["duration"], &a["trim"], &a["fadeIn"]), (&json!("video-1"), &json!(0), &json!(40), &json!(30), &json!(10)));
         assert!(a.get("fadeOut").is_none());
         assert_eq!((&b["id"], &b["start"], &b["duration"], &b["trim"], &b["fadeOut"]), (&json!("video-2"), &json!(40), &json!(50), &json!(70), &json!(10)));
         assert!(b.get("fadeIn").is_none());
         assert_eq!(ids(&p, 0), ["video-1@0", "video-2@40"]);
         let (text, _) = add_clip(&edit_project(), "track-1", &map(json!({ "type": "text", "text": "x", "duration": 10, "id": "t" }))).unwrap();
-        assert!(split_clip(&text, "t", 5).unwrap().1.1.get("trim").is_none(), "text has no trim");
-        assert_eq!(split_clip(&edit_project(), "video-1", 0).unwrap_err().message, "split frame must be inside the clip, from 1 to 89 (got 0)");
-        assert!(split_clip(&edit_project(), "video-1", 90).is_err());
+        assert!(split_clip(&text, "t", 5, None).unwrap().1.1.get("trim").is_none(), "text has no trim");
+        assert_eq!(split_clip(&edit_project(), "video-1", 0, None).unwrap_err().message, "split frame must be inside the clip, from 1 to 89 (got 0)");
+        assert!(split_clip(&edit_project(), "video-1", 90, None).is_err());
     }
 
     #[test]
     fn remove_takes_out_a_clip_or_a_whole_track() {
         let p = edit_project();
-        assert_eq!(remove(&p, "video-1").unwrap()["tracks"][0]["clips"], json!([]));
-        assert_eq!(remove(&p, "V1").unwrap()["tracks"].as_array().unwrap().len(), 1);
-        assert!(remove(&p, "nope").unwrap_err().message.starts_with("no clip \"nope\""));
+        assert_eq!(remove(&p, "video-1", false, false).unwrap()["tracks"][0]["clips"], json!([]));
+        assert_eq!(remove(&p, "V1", false, false).unwrap()["tracks"].as_array().unwrap().len(), 1);
+        assert!(remove(&p, "nope", false, false).unwrap_err().message.starts_with("no clip \"nope\""));
     }
 
     #[test]
