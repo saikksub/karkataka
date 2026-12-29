@@ -6,6 +6,8 @@ Video editing from the command line, for people and AI agents. A video is a **pr
 
 `karka` makes projects, edits them, checks them, shows single frames, and renders MP4s with sound. It also serves the **Studio**, a browser editor with a preview and a timeline.
 
+**AI agents:** start with [CLAUDE.md](CLAUDE.md), a one-page guide to editing a video and rendering only what changed. To use it with videos kept elsewhere, copy it into that folder.
+
 `karka` is one Rust binary. It renders with offscreen Chromium and encodes on the GPU, about 2x faster than Remotion on our benchmark. Your scenes compile inside that Chromium, so using karka needs no Node.js, npm or build step. You need FFmpeg.
 
 > **Status: early development.** Projects, scenes, stills, rendering (any size and frame rate, with sound) and the Studio work on macOS. Linux has never run. The crate is [on crates.io](https://crates.io/crates/karka) for [use as a library](#use-the-engine-as-a-library), but to use the `karka` command, install it from source with `scripts/install.sh` (below): `cargo install karka` gives a binary that cannot start Chromium on macOS, because CEF only runs from inside an `.app`. See [Roadmap](#roadmap).
@@ -35,13 +37,14 @@ Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [S
 3. [Projects](#projects)
 4. [Scenes](#scenes)
 5. [The karka command](#the-karka-command)
-6. [Studio](#studio)
-7. [Build and test](#build-and-test)
-8. [Benchmark against Remotion](#benchmark-against-remotion)
-9. [How it works](#how-it-works)
-10. [Use the engine as a library](#use-the-engine-as-a-library)
-11. [Project layout](#project-layout)
-12. [Roadmap](#roadmap)
+6. [Editing the timeline](#editing-the-timeline)
+7. [Studio](#studio)
+8. [Build and test](#build-and-test)
+9. [Benchmark against Remotion](#benchmark-against-remotion)
+10. [How it works](#how-it-works)
+11. [Use the engine as a library](#use-the-engine-as-a-library)
+12. [Project layout](#project-layout)
+13. [Roadmap](#roadmap)
 
 ## Setup
 

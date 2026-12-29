@@ -541,3 +541,36 @@ fn shrinking_averages_the_pixels_each_new_pixel_covers() {
     let thirds = shrink(&line, (6, 1), (4, 1));
     assert_eq!(thirds.chunks(4).map(|p| p[0]).collect::<Vec<_>>(), [0, 60, 120, 180]);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An encoder that cuts elsewhere: a whole render still gives the video and keeps nothing, and
+    /// a partial one fails rather than show wrong frames.
+    #[test]
+    fn pieces_cut_in_the_wrong_place_are_never_reused() {
+        let dir = std::env::temp_dir().join(format!("karka-render-test-{}", std::process::id()));
+        let tmp = dir.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let encoder = crate::encode::default_h264_encoder();
+        let mut video = crate::encode::Encoder::spawn_pieces(&tmp, &[12, 28], 128, 128, 30, encoder, None, &Default::default()).unwrap();
+        for _ in 0..40 {
+            video.write_frame(&[99; 128 * 128 * 4]).unwrap();
+        }
+        video.finish().unwrap();
+
+        let pieces = Pieces { dir: dir.clone(), list: vec![(1, 0..20), (2, 20..40)], report: 0, fresh: false };
+        let page = Page { path: &dir, frames: 40, props: "{}", width: 128, height: 128, fps: 30 };
+        let out = dir.join("out.mp4");
+        let mut kept = Kept { pieces: &pieces, how: 0, gpu: None, auto: true, missing: vec![1], report: None, tmp: tmp.clone() };
+        assert!(kept.finish(true, &page, &out, None).unwrap_err().contains("--fresh"));
+        assert!(!out.exists());
+        kept.missing = vec![0, 1];
+        kept.finish(true, &page, &out, None).unwrap();
+        assert!(out.exists() && (0..2).all(|i| !kept.file(i, true).exists()));
+        drop(kept);
+        assert!(!tmp.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
