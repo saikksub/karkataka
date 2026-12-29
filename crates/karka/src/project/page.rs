@@ -19,7 +19,7 @@ const MODULES: [(&str, &str); 5] = [
     ("@karkataka/player", include_str!("../../assets/player.js")),
 ];
 /// Files a scene can import as code; everything else imported is an asset (its URL).
-const CODE: [&str; 5] = ["tsx", "ts", "jsx", "js", "json"];
+pub(crate) const CODE: [&str; 5] = ["tsx", "ts", "jsx", "js", "json"];
 /// Folders never searched for scene files.
 const SKIP: [&str; 4] = ["node_modules", "out", "media", "target"];
 
@@ -122,7 +122,7 @@ pub fn annotate(file: &Path, project: &Value, media: &Media) -> Result<Value, St
                         fit: clip["fit"].as_str().unwrap_or("cover").to_string(),
                     };
                     let (frames, count) = extract_frames(&path, &range, cache)?;
-                    json!({ "url": format!("{}/", (media.url)(&frames)), "first": first, "count": count })
+                    json!({ "url": format!("{}/", (media.url)(&frames)), "dir": frames, "first": first, "count": count })
                 };
             }
         }
@@ -175,8 +175,13 @@ pub fn html(project: Option<&Value>, sources: &Map<String, Value>, packages: &Pa
 /// A project checked and ready to render: its page, written to `.karka/build/`.
 pub struct Prepared {
     pub page: PathBuf,
+    /// The project's folder.
+    pub dir: PathBuf,
     pub project: Value,
     pub duration: u64,
+    /// Its code files, and the npm packages they use.
+    pub sources: Map<String, Value>,
+    pub packages: Packages,
 }
 
 /// Check the project, extract the video frames in the range `range` gives (from the duration),
@@ -203,7 +208,7 @@ pub fn prepare(path: &Path, range: impl FnOnce(u64) -> Result<(u64, u64), String
     let sources = sources(&dir)?;
     let packages = packages(&dir, Some(&annotated), &sources)?;
     crate::files::write(&page, html(Some(&annotated), &sources, &packages, &base).as_bytes())?;
-    Ok(Prepared { page, project: annotated, duration })
+    Ok(Prepared { page, dir, project: annotated, duration, sources, packages })
 }
 
 #[test]

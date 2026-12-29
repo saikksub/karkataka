@@ -23,7 +23,7 @@ Rules for this file:
 8. **`OnAcceleratedPaint` GPU path.** Frames go from Chromium to the encoder without a CPU copy. Only worth it after item 4 (profiling).
 9. **Studio: audio in the preview, and cancelling a render.** The preview is silent, and a render stops only when the Studio tab closes (2026-11-15).
 10. **Install without building.** `scripts/install.sh` and the Homebrew formula (`Formula/karka.rb`, HEAD only; 2026-11-16) both build from source, so people still wait for a build and Homebrew pulls its own Rust (~2 GB). `cargo install karka` (0.0.0 on crates.io) cannot run on macOS: CEF needs an .app, and `bundle-karka` runs `cargo build` in the checkout. Ship a prebuilt release `karka.app` (zip on GitHub Releases) and a cask, or a bottle. First: tag a release and give the formula a `url` and `sha256`, so `brew install karka` works without `--HEAD`.
-11. **Remember the paint choice.** `render` now times GPU and CPU on videos of 600+ frames (2026-11-29), which costs ~3 s on the M1 every render. Cache the winner per scene (keyed by the page and size) so only the first render pays, and then the trial could run on shorter videos too.
+11. **Remember the paint choice for a whole new render.** Since 2026-12-29 a project's render reuses unchanged pieces and keeps the paint mode they had, without a trial. The trial (~3 s on the M1, videos of 600+ frames) still runs when nothing can be reused, and for plain pages.
 
 ## Bench
 

@@ -104,6 +104,32 @@ impl Encoder {
     /// Start `ffmpeg -f rawvideo -pix_fmt bgra ... -c:v <encoder> <out>`. The frames are `width` x
     /// `height`; with `scale_to` the video is that size instead (ffmpeg resizes each frame).
     pub fn spawn(out: &Path, width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>, tuning: &Tuning) -> Result<Self, String> {
+        let mut command = Self::command(width, height, fps, encoder, scale_to, tuning)?;
+        command.arg(out);
+        Self::start(command)
+    }
+
+    /// Like `spawn`, but the video goes to the folder `dir` in pieces of `lengths` frames
+    /// (`piece_name`), each starting with a keyframe so that `join` can put them together. Check
+    /// `cut_right` when it has finished.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_pieces(dir: &Path, lengths: &[u32], width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>, tuning: &Tuning) -> Result<Self, String> {
+        let mut command = Self::command(width, height, fps, encoder, scale_to, tuning)?;
+        let ends: Vec<u32> = lengths.iter().scan(0, |end, n| { *end += n; Some(*end) }).collect();
+        let list = |f: &dyn Fn(u32) -> String| ends.iter().map(|&n| f(n)).collect::<Vec<_>>().join(",");
+        // Half a frame early: the exact time, rounded up, would miss the frame and take the next.
+        command.args(["-force_key_frames", &list(&|n| format!("{:.6}", (f64::from(n) - 0.5) / f64::from(fps)))]);
+        // VideoToolbox makes every forced keyframe a full restart (IDR) without being told.
+        if gpu_converts(encoder) || encoder.starts_with("lib") {
+            command.args(["-forced-idr", "1"]);
+        }
+        command.args(["-f", "segment", "-segment_frames", &list(&|n| n.to_string()), "-segment_format", "mp4", "-reset_timestamps", "1", "-segment_list", PIECES, "%06d.mp4"]);
+        // Run there, so that a `%` in the folder's name is not read as part of the pattern.
+        command.current_dir(dir);
+        Self::start(command)
+    }
+
+    fn command(width: u32, height: u32, fps: u32, encoder: &str, scale_to: Option<(u32, u32)>, tuning: &Tuning) -> Result<Command, String> {
         let mut command = Command::new(ffmpeg());
         command
             .args(["-y", "-hide_banner", "-loglevel", "error"])
@@ -119,8 +145,11 @@ impl Encoder {
         if !gpu_converts(encoder) {
             command.args(["-pix_fmt", "yuv420p"]);
         }
+        Ok(command)
+    }
+
+    fn start(mut command: Command) -> Result<Self, String> {
         let mut child = command
-            .arg(out)
             .stdin(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot start ffmpeg ({e}); install it and put it on PATH"))?;
@@ -139,6 +168,50 @@ impl Encoder {
         let status = child.wait().ok().ok_or("cannot wait for ffmpeg")?;
         if status.success() { Ok(()) } else { Err(format!("ffmpeg exited with {status}")) }
     }
+}
+
+/// FFmpeg's list of the pieces it wrote: name, start and end time.
+const PIECES: &str = "pieces.csv";
+
+/// The file of piece `i` of `spawn_pieces`.
+pub fn piece_name(i: usize) -> String {
+    format!("{i:06}.mp4")
+}
+
+/// Can this encoder's video be cut in pieces and joined again? (H.264 and H.265.)
+pub fn joins(encoder: &str) -> bool {
+    encoder == "libx264" || encoder == "libx265" || ["_nvenc", "_videotoolbox"].iter().any(|e| encoder.strip_suffix(e).is_some_and(|codec| codec == "h264" || codec == "hevc"))
+}
+
+/// Did the encoder cut the pieces in `dir` exactly where it was asked to?
+pub fn cut_right(dir: &Path, lengths: &[u32], fps: u32) -> Result<bool, String> {
+    let list = crate::files::read(&dir.join(PIECES))?;
+    let ends: Vec<f64> = list.lines().filter_map(|l| l.rsplit(',').next()?.parse().ok()).collect();
+    let total: u32 = lengths.iter().sum();
+    // All times are late by the same bit when the encoder reorders frames.
+    let late = ends.last().map_or(0.0, |end| end * f64::from(fps) - f64::from(total));
+    let mut due = 0;
+    Ok(ends.len() == lengths.len()
+        && lengths.iter().zip(&ends).all(|(n, end)| {
+            due += n;
+            (end * f64::from(fps) - late - f64::from(due)).abs() < 0.1
+        }))
+}
+
+/// Join `pieces` into `out` as they are, without encoding again. `list` is a file to write their
+/// names to. Fails unless the result has `frames` frames.
+pub fn join(pieces: &[PathBuf], list: &Path, out: &Path, frames: u32) -> Result<(), String> {
+    let text: String = pieces.iter().map(|p| format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''"))).collect();
+    crate::files::write(list, text.as_bytes())?;
+    let run = |command: &mut Command| command.output().map_err(|e| format!("cannot start ffmpeg ({e}); install it and put it on PATH"));
+    let joined = run(Command::new(ffmpeg()).args(["-y", "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i"]).arg(list).args(["-map", "0:v", "-c", "copy"]).arg(out))?;
+    if !joined.status.success() {
+        return Err(format!("ffmpeg could not join the video's pieces: {}", String::from_utf8_lossy(&joined.stderr).trim()));
+    }
+    // FFmpeg only warns about a piece it cannot read, so count what arrived.
+    let counted = run(Command::new(ffprobe()).args(["-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(out))?;
+    let counted = String::from_utf8_lossy(&counted.stdout).trim().trim_end_matches(',').to_string();
+    if counted == frames.to_string() { Ok(()) } else { Err(format!("the joined video has {counted} frames instead of {frames}; render again with --fresh")) }
 }
 
 #[cfg(test)]
@@ -174,6 +247,52 @@ mod tests {
         video.finish().unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 0);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Every encoder this machine has: pieces from two encodes, joined, are the video frame by frame.
+    #[test]
+    fn pieces_of_different_encodes_join_frame_by_frame() {
+        let size = 128u32;
+        // Each frame a different grey, so a frame too many, too few or out of place shows.
+        let grey = |n: u32| (40 + n * 2) as u8;
+        let encode = |dir: &Path, encoder: &str, lengths: &[u32], first: u32| {
+            std::fs::create_dir_all(dir).unwrap();
+            let mut video = Encoder::spawn_pieces(dir, lengths, size, size, 30, encoder, None, &Tuning::default())?;
+            for n in first..first + lengths.iter().sum::<u32>() {
+                video.write_frame(&vec![grey(n); (size * size * 4) as usize])?;
+            }
+            video.finish()
+        };
+        let mut tried = 0;
+        for encoder in ["libx264", "libx265", default_h264_encoder()] {
+            assert!(joins(encoder));
+            let dir = out(&format!("100% of 'it' {encoder}"));
+            let lengths = [31, 7, 30, 12];
+            if encode(&dir, encoder, &lengths, 0).is_err() {
+                continue; // not in this FFmpeg, or no such hardware
+            }
+            tried += 1;
+            assert!(cut_right(&dir, &lengths, 30).unwrap(), "{encoder}");
+            assert!(!cut_right(&dir, &[30, 8, 30, 12], 30).unwrap() && !cut_right(&dir, &[38, 42], 30).unwrap());
+            // Piece 1 again, on its own.
+            encode(&dir.join("again"), encoder, &[7], 31).unwrap();
+            let mut files: Vec<PathBuf> = (0..4).map(|i| dir.join(piece_name(i))).collect();
+            files[1] = dir.join("again").join(piece_name(0));
+            let whole = dir.join("whole.mp4");
+            join(&files, &dir.join("list.txt"), &whole, 80).unwrap();
+            let raw = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&whole).args(["-vf", "scale=1:1,format=rgb24", "-f", "rawvideo", "-"]).output().unwrap().stdout;
+            let got: Vec<u8> = raw.chunks(3).map(|p| p[0]).collect();
+            assert_eq!(got.len(), 80, "{encoder}");
+            assert!(got.iter().enumerate().all(|(n, &v)| v.abs_diff(grey(n as u32)) < 2 + u8::from(encoder.ends_with("toolbox"))), "{encoder}: {got:?}");
+            // A piece gone: an error, not a shorter video.
+            files.remove(2);
+            assert!(join(&files, &dir.join("list.txt"), &whole, 80).unwrap_err().contains("50 frames instead of 80"));
+            files.push(dir.join("gone.mp4"));
+            assert!(join(&files, &dir.join("list.txt"), &whole, 80).is_err());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        assert!(tried > 0, "no H.264 encoder to test with");
+        assert!(!joins("mpeg4") && !joins("prores_videotoolbox") && !joins("libvpx-vp9"));
     }
 
     #[test]

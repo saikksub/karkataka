@@ -5,6 +5,7 @@ pub mod model;
 pub mod ops;
 pub mod packages;
 pub mod page;
+pub mod pieces;
 pub mod timeline;
 
 pub use model::*;

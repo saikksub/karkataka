@@ -2,7 +2,9 @@
 //! size and frame rate. Projects are rendered by building their page (`project::page`) first.
 
 use crate::audio::Clip;
+use crate::project::pieces::{self, Pieces};
 use serde_json::{Value, json};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// The page to render and what it is told in `window.__karka`.
@@ -24,14 +26,17 @@ pub struct Options<'a> {
     pub progress: bool,
     pub encoder: Option<&'a str>,
     pub tuning: crate::encode::Tuning,
-    pub workers: u32,
-    pub workers_why: String,
+    /// How many workers draw this many frames, and why.
+    pub workers: &'a dyn Fn(u32) -> Result<(u32, String), String>,
     /// GPU or CPU painting; `None` runs a short trial of both and takes the faster.
     pub gpu: Option<bool>,
     /// The video's size as a multiple of the page's (see `Scaling`).
     pub scale: f64,
     /// Below 1, paint at the small size itself rather than at 1x and shrink (see `Scaling::small`).
     pub small_paint: bool,
+    /// Keep the video in these pieces, and draw only those not kept from an earlier render. `None`
+    /// (and always with an encoder whose video cannot be joined): draw every frame.
+    pub pieces: Option<&'a Pieces>,
 }
 
 /// The smallest and largest `--scale`.
@@ -122,6 +127,7 @@ pub fn shrink(bgra: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     out
 }
 
+#[allow(clippy::single_range_in_vec_init)] // one range of frames, not a list of numbers
 pub fn run(opts: Options) -> Result<Value, String> {
     let page = &opts.page;
     // yuv420p video, which every player supports, needs even sizes.
@@ -132,36 +138,75 @@ pub fn run(opts: Options) -> Result<Value, String> {
     if scaling.width % 2 == 1 || scaling.height % 2 == 1 {
         return Err(format!("video width and height must be even (--scale {} makes it {}x{})", opts.scale, scaling.width, scaling.height));
     }
-    let loaded = load(page)?;
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu.unwrap_or(true), scale: scaling.device, report: true };
-    let (gpu, gpu_why) = match opts.gpu {
-        Some(gpu) => (gpu, if gpu { "--gpu" } else { "--software" }.to_string()),
-        None => {
-            crate::progress::stage("Timing GPU and CPU painting on a few frames");
-            crate::engine::choose_gpu(&job)?
-        }
-    };
-    let job = crate::engine::Job { gpu, ..job };
-    crate::progress::stage(&format!("Painting on the {} ({gpu_why})", if gpu { "GPU" } else { "CPU" }));
-    create_parent(opts.out)?;
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
-    let (painted_w, painted_h) = scaling.painted(page.width, page.height);
-    let resize = scaling.resizes(page.width, page.height).then_some((scaling.width, scaling.height));
-    let mut video = crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize, &opts.tuning)?;
-    crate::progress::stage(&format!("Starting Chromium and loading the page ({}x{}, {} frames, {} worker{})", scaling.width, scaling.height, page.frames, opts.workers, if opts.workers == 1 { "" } else { "s" }));
-    let started = std::time::Instant::now();
-    let mut first_done = None;
-    let report = crate::engine::render(&job, |n, bgra| {
-        video.write_frame(bgra)?;
-        if opts.progress {
-            eprintln!(r#"{{"frame":{},"frames":{}}}"#, n + 1, page.frames);
+    let mut kept = opts.pieces.filter(|_| crate::encode::joins(encoder)).map(|p| Kept::find(p, &opts, encoder)).transpose()?;
+    let draw = kept.as_ref().map_or_else(|| vec![0..page.frames], Kept::missing);
+    let drawn: u32 = draw.iter().map(|r| r.end - r.start).sum();
+    let reused = page.frames - drawn;
+    if reused > 0 {
+        crate::progress::stage(&format!("Reusing {reused} of {} frames from earlier renders", page.frames));
+    }
+    let (workers, workers_why) = (opts.workers)(drawn.max(1))?;
+    create_parent(opts.out)?;
+    let (mut gpu, mut gpu_why) = (kept.as_ref().and_then(|k| k.gpu).unwrap_or(true), String::from("every frame reused"));
+    let mut render_secs = 0.0;
+    let known = kept.as_ref().and_then(|k| k.report.clone());
+    let report = if let (0, Some(report)) = (drawn, &known) {
+        report.clone()
+    } else {
+        // With only the report to get, the engine still has to show a frame; it is not used.
+        let ranges = if drawn == 0 { vec![0..1] } else { draw };
+        let loaded = load(page, Some(&ranges))?;
+        let paint = opts.gpu.or(kept.as_ref().and_then(|k| k.gpu));
+        let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: drawn.max(1), workers, gpu: paint.unwrap_or(true), scale: scaling.device, report: known.is_none() };
+        (gpu, gpu_why) = match (opts.gpu, paint) {
+            (Some(gpu), _) => (gpu, if gpu { "--gpu" } else { "--software" }.to_string()),
+            (None, Some(gpu)) => (gpu, "auto: as the reused frames were painted".to_string()),
+            (None, None) => {
+                crate::progress::stage("Timing GPU and CPU painting on a few frames");
+                crate::engine::choose_gpu(&job)?
+            }
+        };
+        let job = crate::engine::Job { gpu, ..job };
+        crate::progress::stage(&format!("Painting on the {} ({gpu_why})", if gpu { "GPU" } else { "CPU" }));
+        let (painted_w, painted_h) = scaling.painted(page.width, page.height);
+        let resize = scaling.resizes(page.width, page.height).then_some((scaling.width, scaling.height));
+        let mut video = match &kept {
+            _ if drawn == 0 => None,
+            None => Some(crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize, &opts.tuning)?),
+            Some(k) => {
+                let lengths: Vec<u32> = ranges.iter().map(|r| r.end - r.start).collect();
+                crate::files::create_dir(&k.tmp)?;
+                Some(crate::encode::Encoder::spawn_pieces(&k.tmp, &lengths, painted_w, painted_h, page.fps, encoder, resize, &opts.tuning)?)
+            }
+        };
+        crate::progress::stage(&format!("Starting Chromium and loading the page ({}x{}, {drawn} frames, {workers} worker{})", scaling.width, scaling.height, if workers == 1 { "" } else { "s" }));
+        let started = std::time::Instant::now();
+        let mut first_done = None;
+        let report = crate::engine::render(&job, |n, bgra| {
+            let Some(video) = &mut video else { return Ok(()) };
+            video.write_frame(bgra)?;
+            if opts.progress {
+                eprintln!(r#"{{"frame":{},"frames":{}}}"#, reused + n + 1, page.frames);
+            }
+            let first = *first_done.get_or_insert_with(std::time::Instant::now);
+            crate::progress::frames(n + 1, drawn, first.elapsed());
+            Ok(())
+        })
+        // The engine counts the frames it draws, which are not the video's when some are reused.
+        .map_err(|e| if reused > 0 { format!("{e} (counting only the {drawn} frames drawn again)") } else { e })?;
+        render_secs = started.elapsed().as_secs_f64();
+        if let Some(video) = video {
+            video.finish()?;
         }
-        let first = *first_done.get_or_insert_with(std::time::Instant::now);
-        crate::progress::frames(n + 1, page.frames, first.elapsed());
-        Ok(())
-    })?;
-    let render_secs = started.elapsed().as_secs_f64();
-    video.finish()?;
+        known.unwrap_or(report)
+    };
+    if drawn == 0 && opts.progress {
+        eprintln!(r#"{{"frame":{0},"frames":{0}}}"#, page.frames);
+    }
+    if let Some(kept) = &mut kept {
+        kept.finish(gpu, page, opts.out, report.as_deref())?;
+    }
     let clips = audio_clips(report.as_deref(), page.path, page.frames, page.fps)?;
     if !clips.is_empty() {
         crate::progress::stage(&format!("Mixing audio ({} clip{})", clips.len(), if clips.len() == 1 { "" } else { "s" }));
@@ -170,6 +215,8 @@ pub fn run(opts: Options) -> Result<Value, String> {
     crate::progress::stage(&format!("Wrote {}", opts.out.display()));
     Ok(json!({
         "frames": page.frames,
+        "frames_drawn": drawn,
+        "frames_reused": reused,
         "width": scaling.width,
         "height": scaling.height,
         "scale": opts.scale,
@@ -177,18 +224,106 @@ pub fn run(opts: Options) -> Result<Value, String> {
         "audio_clips": clips.len(),
         "mp4": opts.out,
         "encoder": encoder,
-        "workers": opts.workers,
-        "workers_why": opts.workers_why,
+        "workers": workers,
+        "workers_why": workers_why,
         "gpu": gpu,
         "gpu_why": gpu_why,
-        "render_fps": (page.frames as f64 / render_secs * 10.0).round() / 10.0,
+        "render_fps": if render_secs > 0.0 { (f64::from(drawn) / render_secs * 10.0).round() / 10.0 } else { 0.0 },
     }))
+}
+
+/// A project's pieces, and which of them earlier renders left (see `project::pieces`).
+struct Kept<'a> {
+    pieces: &'a Pieces,
+    /// The hash of how the video is painted and encoded.
+    how: u64,
+    /// How the kept pieces were painted; `None` when there are none and it is still to choose.
+    gpu: Option<bool>,
+    /// Was the choice left to karka? Then the next render is painted the same way.
+    auto: bool,
+    /// The pieces to draw: their places in `pieces.list`.
+    missing: Vec<usize>,
+    /// The page's report, if an earlier render had the same.
+    report: Option<Option<String>>,
+    tmp: PathBuf,
+}
+
+impl<'a> Kept<'a> {
+    fn find(pieces: &'a Pieces, opts: &Options, encoder: &str) -> Result<Self, String> {
+        // karka itself (with the player inside it) and FFmpeg count too: another build may draw or
+        // encode differently.
+        let exe = std::env::current_exe().and_then(std::fs::metadata).ok().map(|m| (m.len(), m.modified().ok()));
+        let ffmpeg = crate::encode::ffmpeg();
+        let version = std::process::Command::new(&ffmpeg).arg("-version").output().map_err(|e| format!("cannot start ffmpeg ({e}); install it and put it on PATH"))?;
+        let how = pieces::hash((exe, ffmpeg, version.stdout, encoder, format!("{:?}", opts.tuning), opts.scale.to_bits(), opts.small_paint));
+        let mut kept = Kept { pieces, how, gpu: opts.gpu, auto: opts.gpu.is_none(), missing: (0..pieces.list.len()).collect(), report: None, tmp: pieces.dir.join(format!("tmp-{}", std::process::id())) };
+        if pieces.fresh {
+            return Ok(kept);
+        }
+        let last = std::fs::read_to_string(pieces.dir.join("paint")).ok().map(|p| p == "gpu");
+        if let Some(gpu) = opts.gpu.or(last) {
+            let missing: Vec<usize> = (0..pieces.list.len()).filter(|&i| !kept.file(i, gpu).is_file()).collect();
+            if missing.len() < pieces.list.len() {
+                (kept.gpu, kept.missing) = (Some(gpu), missing);
+            }
+        }
+        kept.report = std::fs::read_to_string(kept.report_file()).ok().and_then(|r| serde_json::from_str(&r).ok());
+        Ok(kept)
+    }
+
+    /// The frames to draw, one range for each piece.
+    fn missing(&self) -> Vec<Range<u32>> {
+        self.missing.iter().map(|&i| self.pieces.list[i].1.clone()).collect()
+    }
+
+    fn file(&self, i: usize, gpu: bool) -> PathBuf {
+        self.pieces.dir.join(format!("{:016x}.mp4", pieces::hash((self.pieces.list[i].0, self.how, gpu))))
+    }
+
+    fn report_file(&self) -> PathBuf {
+        self.pieces.dir.join(format!("{:016x}.json", pieces::hash((self.pieces.report, self.how))))
+    }
+
+    /// Keep the pieces just drawn, and join all of them into `out`.
+    fn finish(&self, gpu: bool, page: &Page, out: &Path, report: Option<&str>) -> Result<(), String> {
+        crate::files::create_dir(&self.tmp)?;
+        let gpu = self.gpu.unwrap_or(gpu);
+        let lengths: Vec<u32> = self.missing().iter().map(|r| r.end - r.start).collect();
+        let list = self.tmp.join("join.txt");
+        if !lengths.is_empty() && !crate::encode::cut_right(&self.tmp, &lengths, page.fps)? {
+            // An encoder that cuts elsewhere: its pieces are still the whole video when all were
+            // drawn, but none of them can be kept.
+            if self.missing.len() < self.pieces.list.len() {
+                return Err("the encoder did not cut the video where it was asked to; render again with --fresh".into());
+            }
+            let mut files: Vec<PathBuf> = crate::files::read_dir(&self.tmp)?.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "mp4")).collect();
+            files.sort();
+            return crate::encode::join(&files, &list, out, page.frames);
+        }
+        for (k, &i) in self.missing.iter().enumerate() {
+            crate::files::rename(&self.tmp.join(crate::encode::piece_name(k)), &self.file(i, gpu))?;
+        }
+        let files: Vec<PathBuf> = (0..self.pieces.list.len()).map(|i| self.file(i, gpu)).collect();
+        crate::encode::join(&files, &list, out, page.frames)?;
+        pieces::write_whole(&self.report_file(), json!(report).to_string().as_bytes())?;
+        if self.auto {
+            pieces::write_whole(&self.pieces.dir.join("paint"), if gpu { b"gpu" } else { b"cpu" })?;
+        }
+        pieces::tidy(&self.pieces.dir, &files);
+        Ok(())
+    }
+}
+
+impl Drop for Kept<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.tmp);
+    }
 }
 
 /// `karka still`: frame `frame` of the page as a PNG.
 pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool, scale: f64) -> Result<Value, String> {
     let scaling = Scaling::new(page.width, page.height, scale)?;
-    let loaded = load(page)?;
+    let loaded = load(page, None)?;
     let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: 1, gpu, scale: scaling.device, report: false };
     let mut pixels = crate::engine::render_frame(&job, frame)?;
     if scaling.resizes(page.width, page.height) {
@@ -218,9 +353,14 @@ impl Drop for Loaded {
     }
 }
 
-fn load(page: &Page) -> Result<Loaded, String> {
+/// With `draw`, the engine's frames 0, 1, 2... are the page's frames in those ranges, in order.
+#[allow(clippy::single_range_in_vec_init)]
+fn load(page: &Page, draw: Option<&[Range<u32>]>) -> Result<Loaded, String> {
     let html = std::fs::read_to_string(page.path).map_err(|e| format!("cannot read {}: {e}", page.path.display()))?;
-    let html = with_config(&html, page)?;
+    let mut html = with_config(&html, page)?;
+    if let Some(draw) = draw.filter(|d| **d != [0..page.frames]) {
+        html += &only(draw);
+    }
     let name = page.path.file_name().unwrap_or_default().to_string_lossy();
     let file = page.path.with_file_name(format!(".karka-{}-{name}", std::process::id()));
     std::fs::write(&file, html).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
@@ -238,6 +378,18 @@ fn with_config(html: &str, page: &Page) -> Result<String, String> {
     let config = json!({ "props": props, "frames": page.frames, "fps": page.fps, "width": page.width, "height": page.height });
     // Escaping `<` keeps a "</script>" inside the props from ending the script.
     Ok(format!("{html}\n<script>window.__karka = {};</script>", config.to_string().replace('<', "\\u003c")))
+}
+
+/// A script that turns the frames the engine asks for into the frames of `draw`. The page defines
+/// `__setFrame` later, in a module.
+fn only(draw: &[Range<u32>]) -> String {
+    let ranges = json!(draw.iter().map(|r| [r.start, r.end]).collect::<Vec<_>>());
+    format!(r#"
+<script>(() => {{
+  const at = {ranges}.flatMap(([from, to]) => Array.from({{ length: to - from }}, (_, i) => from + i));
+  let set = window.__setFrame;
+  Object.defineProperty(window, "__setFrame", {{ get: () => set && ((n) => set(at[n])), set: (f) => (set = f) }});
+}})();</script>"#)
 }
 
 /// The audio clips in the page's report (`{"audio": [{src, from, to, skip, volume}]}`, times in

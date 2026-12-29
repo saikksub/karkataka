@@ -325,6 +325,9 @@ enum Command {
         /// Print a JSON line to stderr as each frame is done: {"frame": <frames done>, "frames": <total>}
         #[arg(long)]
         progress: bool,
+        /// Draw every frame again, also those an earlier render of the project kept
+        #[arg(long)]
+        fresh: bool,
         /// Video size as a multiple of the page's: 2 gives 4K from 1080p (drawn sharp, not stretched), 0.5 a half-size preview
         #[arg(long, default_value_t = 1.0)]
         scale: f64,
@@ -605,20 +608,20 @@ fn run(command: Command) -> Result<Value, Failure> {
             types::ensure(&crate::project::page::locate(&target).1)?;
             project::still(&target, frame, out.as_deref(), !software, scale)
         }
-        Command::Render { target, out, progress, scale, page, engine } => {
+        Command::Render { target, out, progress, fresh, scale, page, engine } => {
             // The bar is for people: JSON progress lines replace it, and pipes never get it.
             crate::progress::show(!progress && std::io::IsTerminal::is_terminal(&std::io::stderr()));
             let (started, clock) = (std::time::SystemTime::now(), std::time::Instant::now());
             let mut result = if is_page(&target) {
                 let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
                 let page = page.page(&target)?;
-                let (workers, why) = engine.workers(page.frames)?;
-                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+                let workers = |frames| engine.workers(frames);
+                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint, pieces: None })?
             } else {
                 page.none_for_project()?;
                 types::ensure(&crate::project::page::locate(&target).1)?;
                 let workers = |frames| engine.workers(frames);
-                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint, fresh })?
             };
             // The whole command: cutting video frames, rendering, encoding and mixing audio.
             result["started_at"] = json!(crate::progress::utc(started));

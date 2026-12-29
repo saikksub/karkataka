@@ -156,14 +156,19 @@ pub struct RenderArgs<'a> {
     pub scale: f64,
     /// Paint a scale below 1 at its own size (see `render::Scaling::small`).
     pub small_paint: bool,
+    /// Draw every frame, also those an earlier render kept.
+    pub fresh: bool,
 }
 
 pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let prepared = prepare(path, |duration| Ok((0, duration)))?;
     let (dir, name) = out_dir(path);
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
-    let (workers, why) = (args.workers)(prepared.duration as u32)?;
-    Ok(with_page(&prepared, |page| render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers, workers_why: why, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint }))?)
+    let out = std::path::absolute(&out).unwrap_or(out);
+    Ok(with_page(&prepared, |page| {
+        let pieces = crate::project::pieces::plan(&prepared, &out, args.fresh)?;
+        render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers: args.workers, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint, pieces: Some(&pieces) })
+    })?)
 }
 
 #[cfg(test)]
