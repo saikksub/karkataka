@@ -122,7 +122,7 @@ pub fn out_dir(path: &Path) -> (PathBuf, String) {
 }
 
 /// The prepared project's page, rendered with `run`; the page is removed afterwards.
-fn with_page<T>(prepared: &crate::project::page::Prepared, run: impl FnOnce(render::Page) -> Result<T, String>) -> Result<T, String> {
+pub(super) fn with_page<T>(prepared: &crate::project::page::Prepared, run: impl FnOnce(render::Page) -> Result<T, String>) -> Result<T, String> {
     let project = &prepared.project;
     let size = |k: &str| p::int(&project[k], 0).unwrap_or(0) as u32;
     let page = render::Page { path: &prepared.page, frames: prepared.duration as u32, props: "{}", width: size("width"), height: size("height"), fps: size("fps") };

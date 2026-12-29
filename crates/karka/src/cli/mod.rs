@@ -1,4 +1,5 @@
 mod edit;
+mod map;
 mod new;
 pub(crate) mod project;
 mod smoke;
@@ -110,6 +111,17 @@ enum Command {
         /// Only the clips that play at this frame
         #[arg(long)]
         at: Option<u64>,
+    },
+    /// The timeline with what is inside each scene: its components, when each is on screen and where
+    /// its code is, its sounds and its files. A chart; everything with --json
+    Map {
+        project: PathBuf,
+        /// Only what is on screen at this frame
+        #[arg(long)]
+        at: Option<u64>,
+        /// Levels of components inside components to list
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
     },
     /// Make edits given as JSON: one object or a list, all or nothing ("karka fields" lists them)
     Edit {
@@ -527,11 +539,14 @@ pub fn main() -> ExitCode {
         return ExitCode::from(code as u8);
     }
     let cli = Cli::parse();
+    let chart = matches!(cli.command, Command::Map { .. });
     let result = run(cli.command);
     match result {
         Ok(value) => {
             if cli.json {
                 println!("{}", json!({ "ok": true, "result": value }));
+            } else if chart {
+                print!("{}", map::text(&value));
             } else {
                 println!("{}", serde_json::to_string_pretty(&value).unwrap());
             }
@@ -572,6 +587,7 @@ fn run(command: Command) -> Result<Value, Failure> {
         Command::Fields { r#type } => project::fields(r#type.as_deref()),
         Command::Probe { media, fps } => project::probe_media(&media, fps),
         Command::Timeline { project, at } => project::timeline(&project, at),
+        Command::Map { project, at, depth } => map::map(&project, at, depth),
         Command::Edit { project, edits } => {
             let edits = if edits == "-" { std::io::read_to_string(std::io::stdin()).map_err(|e| format!("cannot read stdin: {e}"))? } else { edits };
             edit::edit(&project, &serde_json::from_str(&edits).map_err(|e| format!("the edits are not JSON: {e}"))?)
