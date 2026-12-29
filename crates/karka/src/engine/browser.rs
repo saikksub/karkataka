@@ -51,7 +51,8 @@ where
     #[cfg(target_os = "macos")]
     let _loader = {
         // The framework sits in the .app bundle, next to the executable (see `bundle-karka`).
-        let exe = std::env::current_exe().ok().ok_or("cannot find the karka executable")?;
+        // Resolved, so a symlink on PATH (`karka install`) still finds the bundle.
+        let exe = std::env::current_exe().and_then(std::fs::canonicalize).ok().ok_or("cannot find the karka executable")?;
         // The cef crate's loader panics when the framework is missing, so look for it first.
         let framework = exe.with_file_name("../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework");
         ensure(framework.exists(), "cannot find the CEF framework; run karka from its .app bundle")?;

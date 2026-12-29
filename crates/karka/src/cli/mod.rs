@@ -29,6 +29,9 @@ enum Command {
     /// Make a project folder: project.json, scenes/Hello.tsx, media/, types for code editors
     New {
         dir: PathBuf,
+        /// A common size [default: landscape]. --width and --height set any other size
+        #[arg(long, value_enum, conflicts_with_all = ["width", "height"])]
+        size: Option<Size>,
         #[arg(long)]
         width: Option<u64>,
         #[arg(long)]
@@ -241,13 +244,41 @@ struct EngineArgs {
     /// Worker count for multi mode [default: what the probe allows, at least 2]
     #[arg(long)]
     workers: Option<u32>,
-    /// Paint on the CPU instead of the GPU
-    #[arg(long)]
+    /// Paint on the CPU. Without --software or --gpu, render times both on a few frames first
+    /// (videos of 600 frames or more) and takes the faster
+    #[arg(long, conflicts_with = "gpu")]
     software: bool,
     /// With a --scale below 1 (from 0.25), paint at that small size instead of at 1x and shrinking:
     /// faster previews (0.4444 gives 852x480 from 1080p). 1 and up are unchanged
     #[arg(long)]
     small_paint: bool,
+    /// Paint on the GPU, without the trial
+    #[arg(long)]
+    gpu: bool,
+}
+
+/// `karka new --size`.
+#[derive(Clone, Copy, ValueEnum)]
+enum Size {
+    /// 1920x1080 (16:9): YouTube, desktop
+    Landscape,
+    /// 1080x1920 (9:16): Reels, Shorts, TikTok
+    Phone,
+    /// 1080x1080: feed posts
+    Square,
+    /// 1080x1350 (4:5): Instagram portrait posts
+    Portrait,
+}
+
+impl Size {
+    fn pixels(self) -> (u64, u64) {
+        match self {
+            Size::Landscape => (1920, 1080),
+            Size::Phone => (1080, 1920),
+            Size::Square => (1080, 1080),
+            Size::Portrait => (1080, 1350),
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -313,7 +344,11 @@ pub fn main() -> ExitCode {
 fn run(command: Command) -> Result<Value, Failure> {
     let settings = |pairs: [(&str, Option<Value>); 4]| pairs.into_iter().filter_map(|(k, v)| Some((k.to_string(), v?))).collect();
     match command {
-        Command::New { dir, width, height, fps, background, force, empty } => {
+        Command::New { dir, size, width, height, fps, background, force, empty } => {
+            let (width, height) = match size.map(Size::pixels) {
+                Some((w, h)) => (Some(w), Some(h)),
+                None => (width, height),
+            };
             new::new(&dir, &settings([("width", width.map(Value::from)), ("height", height.map(Value::from)), ("fps", fps.map(Value::from)), ("background", background.map(Value::from))]), force, empty)
         }
         Command::Scene { project, name, track, duration } => new::scene(&project, &name, track.as_deref(), duration),
@@ -336,17 +371,26 @@ fn run(command: Command) -> Result<Value, Failure> {
             types::ensure(&crate::project::page::locate(&target).1)?;
             project::still(&target, frame, out.as_deref(), !software, scale)
         }
-        Command::Render { target, out, progress, scale, page, engine } if is_page(&target) => {
-            let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
-            let page = page.page(&target)?;
-            let (workers, why) = engine.workers(page.frames)?;
-            Ok(render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: !engine.software, scale, small_paint: engine.small_paint })?)
-        }
         Command::Render { target, out, progress, scale, page, engine } => {
-            page.none_for_project()?;
-            types::ensure(&crate::project::page::locate(&target).1)?;
-            let workers = |frames| engine.workers(frames);
-            project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: !engine.software, scale, small_paint: engine.small_paint })
+            // The bar is for people: JSON progress lines replace it, and pipes never get it.
+            crate::progress::show(!progress && std::io::IsTerminal::is_terminal(&std::io::stderr()));
+            let (started, clock) = (std::time::SystemTime::now(), std::time::Instant::now());
+            let mut result = if is_page(&target) {
+                let out = out.unwrap_or(PathBuf::from("out/render.mp4"));
+                let page = page.page(&target)?;
+                let (workers, why) = engine.workers(page.frames)?;
+                render::run(render::Options { page, out: &out, progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers, workers_why: why, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+            } else {
+                page.none_for_project()?;
+                types::ensure(&crate::project::page::locate(&target).1)?;
+                let workers = |frames| engine.workers(frames);
+                project::render_project(&target, project::RenderArgs { out: out.as_deref(), progress, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), workers: &workers, gpu: engine.paint(), scale, small_paint: engine.small_paint })?
+            };
+            // The whole command: cutting video frames, rendering, encoding and mixing audio.
+            result["started_at"] = json!(crate::progress::utc(started));
+            result["finished_at"] = json!(crate::progress::utc(std::time::SystemTime::now()));
+            result["elapsed_secs"] = json!((clock.elapsed().as_secs_f64() * 100.0).round() / 100.0);
+            Ok(result)
         }
         Command::Studio { project, port } => {
             types::ensure(&crate::project::page::locate(&project).1)?;
@@ -354,7 +398,7 @@ fn run(command: Command) -> Result<Value, Failure> {
         }
         Command::Smoke { out, frames, page, engine } => {
             let (workers, why) = engine.workers(frames)?;
-            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), page: page.as_deref(), workers, workers_why: why, gpu: !engine.software })?)
+            Ok(smoke::run(smoke::Options { out: &out, frames, encoder: engine.encoder.as_deref(), tuning: engine.tuning(), page: page.as_deref(), workers, workers_why: why, gpu: engine.paint().unwrap_or(true) })?)
         }
     }
 }
@@ -362,6 +406,11 @@ fn run(command: Command) -> Result<Value, Failure> {
 impl EngineArgs {
     fn tuning(&self) -> crate::encode::Tuning {
         crate::encode::Tuning { bitrate: self.bitrate.clone(), quality: self.quality, preset: self.preset.clone() }
+    }
+
+    /// GPU or CPU painting as asked, or `None` to let the render choose.
+    fn paint(&self) -> Option<bool> {
+        (self.software || self.gpu).then_some(self.gpu)
     }
 
     fn workers(&self, frames: u32) -> Result<(u32, String), String> {
@@ -392,6 +441,17 @@ fn choose_workers(mode: Mode, workers: Option<u32>, frames: u32, plan: impl FnOn
 fn cli_definition_is_valid() {
     use clap::CommandFactory;
     Cli::command().debug_assert();
+}
+
+#[test]
+fn size_presets_and_scale_parse() {
+    let new = |args: &[&str]| Cli::try_parse_from([&["karka", "new", "p"], args].concat());
+    let Ok(Cli { command: Command::New { size: Some(size), .. }, .. }) = new(&["--size", "phone"]) else { panic!("--size phone") };
+    assert_eq!(size.pixels(), (1080, 1920));
+    assert_eq!([Size::Landscape, Size::Square, Size::Portrait].map(Size::pixels), [(1920, 1080), (1080, 1080), (1080, 1350)]);
+    assert!(new(&["--size", "phone", "--width", "720"]).is_err(), "a preset or a size, not both");
+    let render = Cli::try_parse_from(["karka", "render", "p", "--scale", "2"]);
+    assert!(matches!(render, Ok(Cli { command: Command::Render { scale, .. }, .. }) if scale == 2.0));
 }
 
 #[test]

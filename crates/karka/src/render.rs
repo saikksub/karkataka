@@ -11,6 +11,7 @@ pub struct Page<'a> {
     pub frames: u32,
     /// JSON from `--props`.
     pub props: &'a str,
+    /// The page's size in CSS px; `--scale` makes the video a multiple of it (see `Scaling`).
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -25,7 +26,8 @@ pub struct Options<'a> {
     pub tuning: crate::encode::Tuning,
     pub workers: u32,
     pub workers_why: String,
-    pub gpu: bool,
+    /// GPU or CPU painting; `None` runs a short trial of both and takes the faster.
+    pub gpu: Option<bool>,
     /// The video's size as a multiple of the page's (see `Scaling`).
     pub scale: f64,
     /// Below 1, paint at the small size itself rather than at 1x and shrink (see `Scaling::small`).
@@ -131,24 +133,41 @@ pub fn run(opts: Options) -> Result<Value, String> {
         return Err(format!("video width and height must be even (--scale {} makes it {}x{})", opts.scale, scaling.width, scaling.height));
     }
     let loaded = load(page)?;
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu.unwrap_or(true), scale: scaling.device, report: true };
+    let (gpu, gpu_why) = match opts.gpu {
+        Some(gpu) => (gpu, if gpu { "--gpu" } else { "--software" }.to_string()),
+        None => {
+            crate::progress::stage("Timing GPU and CPU painting on a few frames");
+            crate::engine::choose_gpu(&job)?
+        }
+    };
+    let job = crate::engine::Job { gpu, ..job };
+    crate::progress::stage(&format!("Painting on the {} ({gpu_why})", if gpu { "GPU" } else { "CPU" }));
     create_parent(opts.out)?;
     let encoder = opts.encoder.unwrap_or(crate::encode::default_h264_encoder());
     let (painted_w, painted_h) = scaling.painted(page.width, page.height);
     let resize = scaling.resizes(page.width, page.height).then_some((scaling.width, scaling.height));
     let mut video = crate::encode::Encoder::spawn(opts.out, painted_w, painted_h, page.fps, encoder, resize, &opts.tuning)?;
+    crate::progress::stage(&format!("Starting Chromium and loading the page ({}x{}, {} frames, {} worker{})", scaling.width, scaling.height, page.frames, opts.workers, if opts.workers == 1 { "" } else { "s" }));
     let started = std::time::Instant::now();
-    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: page.frames, workers: opts.workers, gpu: opts.gpu, scale: scaling.device, report: true };
+    let mut first_done = None;
     let report = crate::engine::render(&job, |n, bgra| {
         video.write_frame(bgra)?;
         if opts.progress {
             eprintln!(r#"{{"frame":{},"frames":{}}}"#, n + 1, page.frames);
         }
+        let first = *first_done.get_or_insert_with(std::time::Instant::now);
+        crate::progress::frames(n + 1, page.frames, first.elapsed());
         Ok(())
     })?;
     let render_secs = started.elapsed().as_secs_f64();
     video.finish()?;
     let clips = audio_clips(report.as_deref(), page.path, page.frames, page.fps)?;
+    if !clips.is_empty() {
+        crate::progress::stage(&format!("Mixing audio ({} clip{})", clips.len(), if clips.len() == 1 { "" } else { "s" }));
+    }
     crate::audio::add_audio(opts.out, &clips)?;
+    crate::progress::stage(&format!("Wrote {}", opts.out.display()));
     Ok(json!({
         "frames": page.frames,
         "width": scaling.width,
@@ -160,7 +179,8 @@ pub fn run(opts: Options) -> Result<Value, String> {
         "encoder": encoder,
         "workers": opts.workers,
         "workers_why": opts.workers_why,
-        "gpu": opts.gpu,
+        "gpu": gpu,
+        "gpu_why": gpu_why,
         "render_fps": (page.frames as f64 / render_secs * 10.0).round() / 10.0,
     }))
 }
@@ -176,7 +196,7 @@ pub fn still(page: &Page, frame: u32, out: &Path, gpu: bool, scale: f64) -> Resu
     }
     create_parent(out)?;
     write_png(out, scaling.width, scaling.height, &pixels)?;
-    Ok(json!({ "png": out, "frame": frame, "width": scaling.width, "height": scaling.height }))
+    Ok(json!({ "png": out, "frame": frame, "width": scaling.width, "height": scaling.height, "scale": scale }))
 }
 
 fn create_parent(out: &Path) -> Result<(), String> {

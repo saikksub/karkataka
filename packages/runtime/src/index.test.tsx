@@ -80,10 +80,20 @@ test("config comes from window.__karka, which karka render sets before the page'
   expect((await import("./index.tsx")).config).toEqual({ props: {}, frames: 300, fps: 30, width: 1920, height: 1080 });
 });
 
-test("SafeArea sits on the Reels safe zone", () => {
-  const root = mount(() => <SafeArea>x</SafeArea>);
-  const { top, right, bottom, left } = (root.firstChild as HTMLElement).style;
-  expect([top, right, bottom, left]).toEqual(["250px", "200px", "440px", "96px"]);
+test("SafeArea sits on the Reels safe zone, scaled to the frame", () => {
+  const width = config.width;
+  const zone = () => {
+    const { top, right, bottom, left } = (mount(() => <SafeArea>x</SafeArea>).firstChild as HTMLElement).style;
+    return [top, right, bottom, left];
+  };
+  try {
+    config.width = 1080;
+    expect(zone()).toEqual(["250px", "200px", "440px", "96px"]);
+    config.width = 2160;
+    expect(zone()).toEqual(["500px", "400px", "880px", "192px"]);
+  } finally {
+    config.width = width;
+  }
 });
 
 test("the report lists every Audio clip, with Sequence starts and ends applied", async () => {

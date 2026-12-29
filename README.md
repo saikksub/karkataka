@@ -8,23 +8,23 @@ Video editing from the command line, for people and AI agents. A video is a **pr
 
 `karka` is one Rust binary. It renders with offscreen Chromium and encodes on the GPU, about 2x faster than Remotion on our benchmark. Your scenes compile inside that Chromium, so using karka needs no Node.js, npm or build step. You need FFmpeg.
 
-> **Status: early development.** Projects, scenes, stills, rendering (any size and frame rate, with sound) and the Studio work on macOS. Linux has never run. The crate is [on crates.io](https://crates.io/crates/karka) for [use as a library](#use-the-engine-as-a-library), but to use the `karka` command, build it from source as below: `cargo install karka` gives a binary that cannot start Chromium on macOS, because CEF only runs from inside an `.app`. See [Roadmap](#roadmap).
+> **Status: early development.** Projects, scenes, stills, rendering (any size and frame rate, with sound) and the Studio work on macOS. Linux has never run. The crate is [on crates.io](https://crates.io/crates/karka) for [use as a library](#use-the-engine-as-a-library), but to use the `karka` command, install it from source with `scripts/install.sh` (below): `cargo install karka` gives a binary that cannot start Chromium on macOS, because CEF only runs from inside an `.app`. See [Roadmap](#roadmap).
 
 ## Getting started
 
-On macOS, with [Rust](https://rustup.rs) and [Homebrew](https://brew.sh) installed. This takes a few minutes, most of it downloading Chromium (about 135 MB) and building:
+On macOS, with [Homebrew](https://brew.sh). Homebrew builds karka from source: a few minutes, plus Homebrew's Rust (about 2 GB with LLVM) the first time if you do not have it, and Chromium (about 135 MB):
 
 ```bash
-brew install ffmpeg
-git clone https://github.com/saikksub/karkataka && cd karkataka
-./scripts/fetch-cef.sh                       # Chromium for karka
-cargo run -p karka --bin bundle-karka        # builds target/bundle/karka.app
-alias karka=$PWD/target/bundle/karka.app/Contents/MacOS/karka
+brew tap saikksub/karkataka https://github.com/saikksub/karkataka
+brew install --HEAD karka                     # also installs FFmpeg
 
-karka new ~/my-video                          # a project with one scene
-karka render ~/my-video                       # ~/my-video/out/my-video.mp4
+karka new ~/my-video                          # a 1920x1080 project with one scene (--size phone for 9:16)
+karka render ~/my-video                       # ~/my-video/out/my-video.mp4, with a progress bar
+karka render ~/my-video --scale 2             # the same video in 4K
 karka studio ~/my-video                       # edit it at http://127.0.0.1:4000/
 ```
+
+Update with `brew upgrade --fetch-HEAD karka`. Without Homebrew, or to work on karka itself, install from a clone instead: see [Setup](#setup).
 
 Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [Setup](#setup) explains each step, and [Quick start](#quick-start) shows what to do next.
 
@@ -45,7 +45,7 @@ Then edit `scenes/Hello.tsx` in your code editor and watch the Studio update. [S
 
 ## Setup
 
-Do this once. You need Rust (stable) and FFmpeg. Node.js and pnpm are needed only to work on Karkataka itself (see [Build and test](#build-and-test)).
+Installing from a clone, without Homebrew ([Getting started](#getting-started) has the Homebrew way). Do this once. You need Rust (stable), FFmpeg, and CMake and Ninja (`brew install cmake ninja`) to build CEF's C++ wrapper. Node.js and pnpm are needed only to work on Karkataka itself (see [Build and test](#build-and-test)).
 
 **1. Install FFmpeg.** Karkataka does not ship it. Every frame is piped into the `ffmpeg` command, so it must be on your `PATH`.
 
@@ -62,23 +62,18 @@ cd karkataka
 ./scripts/fetch-cef.sh
 ```
 
-**3. macOS only: create the app bundle.** On macOS, CEF only runs from inside an `.app`. This creates `target/bundle/karka.app`:
+**3. Install the `karka` command**, so it works from any folder:
 
 ```bash
-cargo run -p karka --bin bundle-karka
+scripts/install.sh
 ```
+
+On macOS this builds a release `karka.app` into `~/.karka` (CEF only runs from inside an `.app`) and links `~/.local/bin/karka` to the binary inside it. On Linux it builds a release `karka` and writes `~/.local/bin/karka`, a small script that runs it with CEF's libraries. Set `KARKA_HOME` or `KARKA_BIN` to install somewhere else. If `~/.local/bin` is not on your PATH, the installer prints the line to add to `~/.zshrc`. Run it again after a `git pull` to update.
 
 **4. Check that it works.** This renders a built-in test page for 300 frames, checks every frame, and writes `out/frame0.png` and `out/smoke.mp4`:
 
 ```bash
-target/bundle/karka.app/Contents/MacOS/karka smoke --out out    # macOS
-cargo run --release -p karka -- smoke --out out                  # Linux
-```
-
-**5. Put `karka` on your PATH**, so the commands below work from anywhere:
-
-```bash
-alias karka=$PWD/target/bundle/karka.app/Contents/MacOS/karka    # macOS (add it to ~/.zshrc)
+karka smoke --out out
 ```
 
 ## Quick start
@@ -193,7 +188,7 @@ export default function Title(props: { title: string }) {
 | `<Audio src start trim volume>` | Plays a sound from frame `start` until the clip or Sequence ends. `trim={[a, b]}` plays source frames `a` to `b`. A relative `src` is a file in the project folder. |
 | `waitFor(promise)` | Makes the current frame wait for an image, font or data before it is captured. |
 | `config` | `fps`, `width`, `height` and `frames` of the video. |
-| `<SafeArea>` | For 9:16 phone video: the Instagram Reels safe zone. Put what the viewer must read inside it. |
+| `<SafeArea>` | For 9:16 phone video: the Instagram Reels safe zone (top 250, right 200, bottom 440, left 96 on 1080x1920, scaled to the frame width). Put what the viewer must read inside it; only full-bleed backgrounds go outside. |
 
 ## The karka command
 
@@ -201,7 +196,7 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 
 | Command | What it does |
 |---|---|
-| `new <dir> [--width --height --fps --background] [--empty] [--force]` | A project folder: `project.json` with a starter scene clip (none with `--empty`), `scenes/Hello.tsx`, `media/`, and editor types. The default is 1920x1080 at 30 fps. |
+| `new <dir> [--size \| --width --height] [--fps --background] [--empty] [--force]` | A project folder: `project.json` with a starter scene clip (none with `--empty`), `scenes/Hello.tsx`, `media/`, and editor types. `--size` is `landscape` (1920x1080, the default), `phone` (1080x1920), `square` (1080x1080) or `portrait` (1080x1350); `--width` and `--height` set any other size. 30 fps by default. In a 9:16 project, new scenes put their text inside `<SafeArea>`. |
 | `scene <project> <Name> [--track] [--duration]` | `scenes/<Name>.tsx` from a template (kept if it exists) and a clip that shows it, after the track's last clip. |
 | `show <project>` | The project, its length and its problems. |
 | `validate <project>` | Fails with every problem, if there are any. |
@@ -213,14 +208,14 @@ Paths can be a project folder or its `.json` file. Add `--json` to any command t
 | `move <project> <clip> [--start <frame>] [--track <id>]` | Move a clip in time, to another track, or both. |
 | `split <project> <clip> --at <frame>` | Cut a clip in two. The second part carries on in the source. |
 | `remove <project> <clip\|track>` | Remove a clip, or a track with its clips. |
-| `still <project> [--frame 0] [--out]` | One frame as PNG (default `out/<name>-<frame>.png` in the project). |
-| `render <project> [--out] [--progress]` | The MP4, with sound (default `out/<name>.mp4`). `--progress` prints `{"frame": n, "frames": total}` lines to stderr. |
+| `still <project> [--frame 0] [--out] [--scale 1]` | One frame as PNG (default `out/<name>-<frame>.png` in the project). |
+| `render <project> [--out] [--scale 1] [--progress]` | The MP4, with sound (default `out/<name>.mp4`). In a terminal it shows what it is doing and a progress bar (frames, elapsed time, speed, time left) on stderr. `--progress` prints `{"frame": n, "frames": total}` lines to stderr instead, for programs. The result includes `started_at` and `finished_at` (UTC, ISO 8601) and `elapsed_secs` for the whole command. |
 | `studio <project> [--port 4000]` | The Studio, at `http://127.0.0.1:4000/`. |
 | `smoke [--page] [--frames] [--out]` | The engine self-test: renders a 1080x1920 page, checks every frame, and writes `frame0.png` and `smoke.mp4`. |
 
 Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{"x":0}`), and text otherwise. A text field keeps what was typed, so `text=2024` stays text. Dotted keys set nested fields: `style.fontSize=96`, `props.title="..."`.
 
-`still`, `render` and `smoke` take `--software`, which paints on the CPU (faster for most videos; the GPU is faster for 3D transforms and filters). `render` and `smoke` also take:
+**GPU or CPU painting.** Neither is faster everywhere: the GPU wins on 3D transforms and filters, the CPU on most other scenes. So `render` picks for each video. For a video of 600 frames or more, it first paints 40 frames from the middle with each (about 3 s), and renders with the faster. Shorter videos paint on the GPU, because the trial would cost more than it saves. The result's `gpu_why` says what happened. `--gpu` or `--software` skips the trial; `still` and `smoke` use the GPU unless given `--software`. `render` and `smoke` also take:
 - `--mode auto|single|multi`: `auto` (default) picks the number of browser processes from the CPU cores and free memory;
 - `--workers N`: the number of processes in `multi` mode;
 - `--encoder <name>`: the FFmpeg encoder. The default is `h264_videotoolbox` on macOS and `h264_nvenc` elsewhere; `libx264` encodes on the CPU. Set `KARKA_FFMPEG=/path/to/ffmpeg` to run an FFmpeg other than the one on `PATH` (its `ffprobe` is used too, if it sits beside it). This helps when the system FFmpeg needs a newer NVIDIA driver than your GPU has: build FFmpeg against the [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) version your driver supports.
@@ -230,6 +225,7 @@ Values in `key=value` are JSON when they parse as JSON (`30`, `true`, `null`, `{
 
 `still` and `render` take `--scale <n>` (0.1 to 4, default 1): the size of the picture as a multiple of the project's. The scenes still lay out at the project's width and height, so nothing moves:
 - `--scale 2` makes 2160x3840 from a 1080x1920 project (4K for 1080p). It is drawn sharp at the new size, text and vectors included (the page is zoomed, as a browser zoom is), not stretched. Code that draws its own pixels, such as a canvas or WebGL, can read `devicePixelRatio` (the scale) to match.
+- Images and video clips are scaled up, not redrawn. To make a project 4K for good instead, set its size: `karka set . project width=3840 height=2160`, and size the scenes for it.
 - `--scale 0.5` makes a half-size preview, 540x960. A scale that is not a whole number is drawn at the next whole one and shrunk (Lanczos in FFmpeg for video).
 - A video's width and height must be even: `--scale 0.425` of 360x640 is refused for that reason.
 - Bigger pictures cost time and memory: a frame at `--scale 4` of 1080x1920 is 130 MB.
@@ -278,18 +274,10 @@ pnpm typecheck
 
 After changing any of them, rebuild with `pnpm assets` and commit `crates/karka/assets/`. That is what lets `cargo install` work without Node.
 
-**2. Build a release binary.** On macOS, also copy it into the app bundle, because the scene tests and benchmarks run the app. Delete each old file before copying; copying over it makes macOS kill the app on launch (exit code 137).
+**2. Build a release app** (macOS), which the scene tests and benchmarks run. It replaces `target/bundle/karka.app`:
 
 ```bash
-cargo build --release -p karka --bins
-
-# macOS only: refresh the app bundle
-B=target/bundle/karka.app/Contents
-rm -f $B/MacOS/karka && cp target/release/karka $B/MacOS/karka
-for h in $B/Frameworks/karka\ Helper*.app; do
-  n=$(basename "$h" .app)
-  rm -f "$h/Contents/MacOS/$n" && cp target/release/karka_helper "$h/Contents/MacOS/$n"
-done
+cargo run -p karka --bin bundle-karka -- --release    # Linux: cargo build --release -p karka
 ```
 
 **3. Run the scene tests** (about 5 minutes):
@@ -336,7 +324,7 @@ scripts/coverage.sh --html   # also writes target/coverage/html/index.html
 
 It runs the unit tests, real renders in every mode, and every error path it can trigger (bad options, missing or failing ffmpeg, broken pages, a damaged CEF framework, workers that fail), using an instrumented build in `target/coverage`, so your normal build and app are not touched. It fails unless every line ran at least once (in a unit test or a real run) and every function ran, closures included. The real runs cover projects (every command, a scene that does not compile, a project with problems) and a `karka studio` session.
 
-**5. End-to-end tests** (about a minute). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with the GPU and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time.
+**5. End-to-end tests** (about a minute). `edit.sh` works as an agent would. It builds a 16:9 edit from media using only `karka` commands, and checks that a mistake is refused. Then it looks at stills and renders. Its media are solid colours, so pixel checks prove frame-exact trimming, splitting, layering, boxes and the title. It also checks the size, length and sound of the MP4. `c-quiz.sh` renders the quiz project (its scene compiled inside karka's Chromium) with `--gpu` and with `--software`, and checks that each of its 11 sounds starts within 30 ms of its time.
 
 ```bash
 tests/examples/edit.sh
@@ -350,7 +338,7 @@ To add a scene, add `tests/scenes/<name>.html`. It defines `window.scene = (n) =
 `bench/scene.html` is a 300-frame, 1080x1920 scene. A Remotion copy draws the same picture in `~/Test/my-video/src/karka-bench/` (set `REMOTION_DIR` if yours is elsewhere). Build and refresh the app first (step 2 above), then:
 
 ```bash
-bench/run.sh "karka:--software" "karka:" "remotion:--hardware-acceleration=if-possible"
+bench/run.sh "karka:--software" "karka:--gpu" "remotion:--hardware-acceleration=if-possible"
 ```
 
 Each setup runs 3 times. Results on an Apple M1 with 8 GB:
@@ -402,7 +390,7 @@ fn main() -> Result<(), String> {
     let mut video = Encoder::spawn("out.mp4".as_ref(), 1080, 1920, 30, default_h264_encoder())?;
     // Let the engine pick how many browser processes this machine can run.
     let workers = karka::engine::probe::plan(&karka::engine::probe::probe(), 300).workers;
-    let job = karka::engine::Job { url: &url, width: 1080, height: 1920, frames: 300, workers, gpu: true };
+    let job = karka::engine::Job { url: &url, width: 1080, height: 1920, frames: 300, workers, gpu: true, scale: 1.0, report: true };
     karka::engine::render(&job, |_frame, bgra| video.write_frame(bgra))?;
     video.finish()
 }
@@ -437,7 +425,7 @@ examples/
 tests/scenes/            Animation pages rendered in every mode
 tests/examples/          End-to-end tests: edit.sh (an agent's workflow) and c-quiz.sh
 bench/                   Benchmark against Remotion
-scripts/                 fetch-cef.sh, coverage.sh
+scripts/                 install.sh, fetch-cef.sh, coverage.sh
 next-action-item.md      What we are doing next, and what is blocked
 ```
 

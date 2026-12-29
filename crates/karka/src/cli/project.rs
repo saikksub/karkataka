@@ -216,7 +216,8 @@ pub struct RenderArgs<'a> {
     pub tuning: crate::encode::Tuning,
     /// Picks the worker count for the project's length, and says why.
     pub workers: &'a dyn Fn(u32) -> Result<(u32, String), String>,
-    pub gpu: bool,
+    /// `None`: try both, take the faster (see `render::Options::gpu`).
+    pub gpu: Option<bool>,
     /// The video's size as a multiple of the project's.
     pub scale: f64,
     /// Paint a scale below 1 at its own size (see `render::Scaling::small`).
