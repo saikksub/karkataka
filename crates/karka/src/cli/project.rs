@@ -131,17 +131,26 @@ pub(super) fn with_page<T>(prepared: &crate::project::page::Prepared, run: impl 
     result
 }
 
-pub fn still(path: &Path, frame: u32, out: Option<&Path>, gpu: bool, scale: f64) -> Result<Value, Failure> {
-    let prepared = prepare(path, |duration| {
-        if u64::from(frame) >= duration {
-            return Err(format!("frame must be from 0 to {} (got {frame})", duration - 1));
-        }
-        Ok((u64::from(frame), u64::from(frame) + 1))
-    })?;
-    let (dir, name) = out_dir(path);
-    let out = out.map_or_else(|| dir.join(format!("{name}-{frame}.png")), Path::to_path_buf);
-    Ok(with_page(&prepared, |page| render::still(&page, frame, &out, gpu, scale))?)
+pub fn stills(path: &Path, frames: &[u32], out: &dyn Fn(u32) -> PathBuf, gpu: bool, scale: f64) -> Result<Vec<Value>, Failure> {
+    let (_, project) = load(path)?;
+    let duration = duration_of(&project);
+    if let Some(frame) = frames.iter().find(|f| duration > 0 && u64::from(**f) >= duration) {
+        return Err(format!("frame must be from 0 to {} (got {frame})", duration - 1).into());
+    }
+    // A video clip's frames are cut from its file for the whole range of one page.
+    let footage = p::clips(&project).any(|(_, c)| c["type"] == "video");
+    let mut done = Vec::new();
+    for near in frames.chunk_by(|a, b| !footage || a.abs_diff(*b) <= FOOTAGE_GAP) {
+        let (from, to) = (near.iter().min().expect("a chunk is not empty"), near.iter().max().expect("a chunk is not empty"));
+        let prepared = prepare(path, |_| Ok((u64::from(*from), u64::from(*to) + 1)))?;
+        done.extend(with_page(&prepared, |page| render::stills(&page, near, out, gpu, scale))?);
+    }
+    Ok(done)
 }
+
+/// Stills of a project with video clips share a page when they are at most this many frames apart:
+/// cutting the frames between them must cost less than opening another page.
+const FOOTAGE_GAP: u32 = 30;
 
 pub struct RenderArgs<'a> {
     pub out: Option<&'a Path>,

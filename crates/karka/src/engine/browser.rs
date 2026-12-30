@@ -1,6 +1,6 @@
 //! One offscreen CEF browser in this process, stepped frame by frame.
 //!
-//! The frame loop is driven by CEF callbacks inside `run_message_loop`; polling with
+//! The frame loop is driven by CEF callbacks inside `run_message_loop`, on the main thread; polling with
 //! `do_message_loop_work` instead costs ~15 ms per wait on macOS. Every frame is: run
 //! `__karkaFrame(n)` in the page, send begin frames until a paint's marker row shows `n`
 //! (see `page`), hand the pixels on, start the next frame.
@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::os::raw::c_int;
 use std::rc::Rc;
 use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Fail when no frame completes for this long (page never draws it, or Chromium never paints).
@@ -44,10 +45,16 @@ pub(crate) fn run_cef_subprocess() -> Option<i32> {
 
 /// Render frames `first, first+step, ...` below `job.frames` with one browser in this process.
 /// Returns the page's report, if it made one (see `page::REPORT_SCRIPT`).
-pub(crate) fn render_in_process<F>(job: &Job, first: u32, step: u32, mut on_frame: F) -> Result<Option<String>, String>
+pub(crate) fn render_in_process<F>(job: &Job, first: u32, step: u32, on_frame: F) -> Result<Option<String>, String>
 where
     F: FnMut(u32, &[u8]) -> Result<(), String> + Send,
 {
+    with_chromium(job.gpu, || render_page(job, first, step, on_frame))?
+}
+
+/// Run `work` with Chromium started. A process can start it, and run its message loop, only once:
+/// the loop runs here while `work`, on a thread of its own, calls `render_page` any number of times.
+pub(crate) fn with_chromium<T: Send>(gpu: bool, work: impl FnOnce() -> T + Send) -> Result<T, String> {
     #[cfg(target_os = "macos")]
     let _loader = {
         // The framework sits in the .app bundle, next to the executable (see `bundle-karka`).
@@ -74,24 +81,85 @@ where
         root_cache_path: profile.to_string_lossy().as_ref().into(),
         ..Default::default()
     };
-    let mut app = KarkaApp::new(job.gpu);
+    let mut app = KarkaApp::new(gpu);
     let started = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut());
     ensure(started == 1, "CEF failed to initialize")?;
-
-    // A few frames of buffer, so a slow consumer pauses rendering instead of filling memory.
-    let (tx, rx) = sync_channel::<Frame>(4);
-    let mut consumed = Ok(());
-    // If `on_frame` panics, the scope passes the panic on to our caller.
-    let rendered = std::thread::scope(|scope| {
-        let slot = &mut consumed;
-        scope.spawn(move || *slot = rx.iter().try_for_each(|(n, pixels)| on_frame(n, &pixels)));
-        drive(job, first, step, tx)
+    // Also when `work` panics; the scope then passes the panic on to our caller.
+    struct Quit;
+    impl Drop for Quit {
+        fn drop(&mut self) {
+            on_ui(quit_message_loop);
+        }
+    }
+    let result = std::thread::scope(|scope| {
+        let working = scope.spawn(|| {
+            let _quit = Quit;
+            work()
+        });
+        run_message_loop();
+        working.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     });
-    // A consumer error explains why rendering stopped, so report it first.
-    let result = consumed.and(rendered);
     shutdown();
     let _ = std::fs::remove_dir_all(&profile);
-    result
+    Ok(result)
+}
+
+/// `render_in_process` once Chromium runs (see `with_chromium`): a new browser for this page.
+pub(crate) fn render_page<F>(job: &Job, first: u32, step: u32, mut on_frame: F) -> Result<Option<String>, String>
+where
+    F: FnMut(u32, &[u8]) -> Result<(), String>,
+{
+    // A few frames of buffer, so a slow consumer pauses rendering instead of filling memory.
+    let (tx, rx) = sync_channel::<Frame>(4);
+    let (done, closed) = sync_channel(1);
+    let state = State {
+        frames: job.frames,
+        step,
+        n: first,
+        started: false,
+        begin_frames: 0,
+        painted_at: 0,
+        redraw_pending: false,
+        last_progress: Instant::now(),
+        drawn_for: None,
+        geometry: super::Geometry::new(job.width, job.height, job.scale),
+        report_wanted: job.report,
+        reporting: false,
+        tx: Some(tx),
+        done,
+        error: None,
+        report: None,
+    };
+    let url = job.url.to_string();
+    on_ui(move || open(&url, state));
+    // Taking `rx` along: when `on_frame` fails, the browser finds nobody listening and closes.
+    let consumed = rx.into_iter().try_for_each(|(n, pixels)| on_frame(n, &pixels));
+    let rendered = closed.recv().unwrap_or_else(|_| Err("Chromium stopped".into()));
+    // A consumer error explains why rendering stopped, so report it first.
+    consumed.and(rendered)
+}
+
+/// Run `work` on Chromium's UI thread, the one in `run_message_loop`.
+fn on_ui(work: impl FnOnce() + Send + 'static) {
+    let mut task = KarkaCall::new(Arc::new(Mutex::new(Some(Box::new(work)))));
+    post_task(ThreadId::UI, Some(&mut task));
+}
+
+type Call = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+wrap_task! {
+    struct KarkaCall {
+        work: Call,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            let work = self.work.lock().ok().and_then(|mut work| work.take());
+            if let Some(work) = work {
+                work();
+            }
+        }
+    }
 }
 
 type Frame = (u32, Vec<u8>);
@@ -124,69 +192,64 @@ struct State {
     /// The page is making its report: it can take longer than a frame.
     reporting: bool,
     tx: Option<SyncSender<Frame>>,
+    /// Gets the outcome when the browser has closed.
+    done: SyncSender<Result<Option<String>, String>>,
     error: Option<String>,
     report: Option<String>,
 }
 
 type Shared = Rc<RefCell<State>>;
 
-fn drive(job: &Job, first: u32, step: u32, tx: SyncSender<Frame>) -> Result<Option<String>, String> {
-    let state: Shared = Rc::new(RefCell::new(State {
-        frames: job.frames,
-        step,
-        n: first,
-        started: false,
-        begin_frames: 0,
-        painted_at: 0,
-        redraw_pending: false,
-        last_progress: Instant::now(),
-        drawn_for: None,
-        geometry: super::Geometry::new(job.width, job.height, job.scale),
-        report_wanted: job.report,
-        reporting: false,
-        tx: Some(tx),
-        error: None,
-        report: None,
-    }));
+/// Open a browser on `url`; it closes itself after the last frame or an error.
+fn open(url: &str, state: State) {
+    let g = state.geometry;
+    let state: Shared = Rc::new(RefCell::new(state));
     let window_info = WindowInfo {
         windowless_rendering_enabled: 1,
         external_begin_frame_enabled: 1,
         ..Default::default()
     };
     let browser_settings = BrowserSettings { windowless_frame_rate: 60, ..Default::default() };
-    let g = super::Geometry::new(job.width, job.height, job.scale);
     let mut client = KarkaClient::new(
         // The view has `zoom` px per CSS px of the page, which is zoomed to fill it, and extra rows
         // below the video for the frame marker (see `Geometry`).
         KarkaRender::new(state.clone(), g.width as c_int, g.view_height as c_int),
         KarkaLoad::new(state.clone(), g),
-        KarkaLifeSpan::new(),
+        KarkaLifeSpan::new(state.clone()),
         KarkaDisplay::new(state.clone()),
     );
-    let url = job.url;
+    // A profile of its own, in memory: nothing cached from an earlier page of this process.
+    let mut profile = request_context_create_context(Some(&RequestContextSettings::default()), None);
     let browser = browser_host_create_browser_sync(
         Some(&window_info),
         Some(&mut client),
         Some(&url.into()),
         Some(&browser_settings),
         None,
-        None,
-    )
-    .ok_or("CEF could not create the browser")?;
+        profile.as_mut(),
+    );
+    match browser {
+        Some(browser) => watchdog(state, browser),
+        None => {
+            state.borrow_mut().error = Some("CEF could not create the browser".into());
+            finish(&state);
+        }
+    }
+}
 
-    watchdog(state.clone(), browser);
-    run_message_loop();
-
+/// The browser has closed: end the frames and say how it went.
+fn finish(state: &Shared) {
     let mut state = state.borrow_mut();
     state.tx = None; // ends the consumer
     if std::env::var_os("KARKA_DEBUG").is_some() {
         eprintln!("debug: {} begin frames, stopped at frame {}", state.begin_frames, state.n);
     }
-    match state.error.take() {
+    let outcome = match state.error.take() {
         Some(error) => Err(error),
-        None if state.n < job.frames => Err(format!("stopped at frame {} of {}", state.n, job.frames)),
+        None if state.n < state.frames => Err(format!("stopped at frame {} of {}", state.n, state.frames)),
         None => Ok(state.report.take()),
-    }
+    };
+    let _ = state.done.send(outcome);
 }
 
 fn run_script(browser: &Browser, script: &str) {
@@ -509,11 +572,13 @@ wrap_load_handler! {
 }
 
 wrap_life_span_handler! {
-    struct KarkaLifeSpan {}
+    struct KarkaLifeSpan {
+        state: Shared,
+    }
 
     impl LifeSpanHandler {
         fn on_before_close(&self, _browser: Option<&mut Browser>) {
-            quit_message_loop();
+            finish(&self.state);
         }
     }
 }

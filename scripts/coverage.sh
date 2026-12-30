@@ -150,6 +150,7 @@ ok k validate "$P"
 ok k fields
 ok k map "$P" --depth 2
 "$KARKA" map "$P" --at 0 >/dev/null
+KARKA="$KARKA" tests/examples/stills.sh
 ok k fields video
 ok k probe "$P/media/clip.mp4" --fps 10
 ok k probe "$P/media/logo.png"
