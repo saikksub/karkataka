@@ -81,5 +81,46 @@ sed -i.bak 's/"120px"/"60px"/' "$p/scenes/Hello.tsx" && rm "$p/scenes/Hello.tsx.
 step "a scene's code" 150 250
 k undo "$p" >/dev/null && k redo "$p" >/dev/null
 step "undone and redone" 0 0
+
+# One long scene, edited inside: only the frames that look different, though all its code is new.
+p=$dir/long
+k new "$p" --width 320 --height 180 >/dev/null
+scene=$(k show "$p" | json 'v.result.project.tracks.flatMap(t=>t.clips).find(c=>c.type=="component").id')
+k set "$p" "$scene" duration=700 >/dev/null
+cat >"$p/scenes/Hello.tsx" <<'TSX'
+import { useFrame, waitFor } from "@karkataka/runtime";
+import { Show } from "solid-js";
+
+const paint = (el: HTMLCanvasElement) => {
+  const c = el.getContext("2d")!;
+  c.fillStyle = "red";
+  c.fillRect(0, 0, 60, 60);
+};
+const scroll = (el: HTMLElement) => queueMicrotask(() => (el.scrollTop = 0));
+
+export default function Hello() {
+  const f = useFrame();
+  return (
+    <div style={{ position: "absolute", inset: "0", background: "#123", color: "#fff", "font-size": "40px" }}>
+      <span>{(f(), waitFor(new Promise((r) => requestAnimationFrame(r))), f())}</span>
+      <Show when={f() < 200}><canvas width="60" height="60" ref={paint} /></Show>
+      <Show when={f() >= 400 && f() < 440}><b>label</b></Show>
+      {/* scroller */}
+    </div>
+  );
+}
+TSX
+change() { sed -i.bak "$1" "$p/scenes/Hello.tsx" && rm "$p/scenes/Hello.tsx.bak"; }
+step "a long scene" 700 700
+change 's/>label</>other</'
+step "a word in a long scene, and its canvas" 240 500
+change 's/>other</>label</'
+step "the word back" 0 0
+change 's/"red"/"lime"/'
+step "what a canvas shows" 200 440
+change 's|{/\* scroller \*/}|<div ref={scroll} style={{ height: "40px", overflow: "hidden" }}><p>one</p><p>two</p></div>|'
+step "a scrolled box" 700 700
+change 's/scrollTop = 0/scrollTop = 60/'
+step "how far it is scrolled" 700 700
 echo "$failed failed"
 exit "$failed"

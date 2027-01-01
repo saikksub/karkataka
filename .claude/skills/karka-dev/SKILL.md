@@ -28,7 +28,7 @@ MODES="gpu software" FRAMES=60 tests/scenes/run.sh <scene>   # quick; the full r
 tests/examples/edit.sh; tests/examples/timeline.sh; tests/examples/c-quiz.sh; tests/examples/reuse.sh; tests/examples/map.sh; tests/examples/stills.sh   # end to end, ~2 min
 ```
 
-`render` reuses pieces of earlier renders. What a frame depends on is listed in `project/pieces.rs` (`looks`): when the player (`packages/player`) draws something new, or draws it from somewhere new, add it there, or old frames stay in the video. `reuse.sh` checks it.
+`render` reuses pieces of earlier renders. What a frame depends on is listed in `project/pieces.rs` (`looks`): when the player (`packages/player`) draws something new, or draws it from somewhere new, add it there, or old frames stay in the video. A scene's frames are known by the page's HTML (`project/walk.js`): when a scene can show something the HTML does not tell, make `walk.js` give `null` for that frame. `reuse.sh` checks both.
 
 ## Speed changes
 

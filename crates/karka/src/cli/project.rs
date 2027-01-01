@@ -175,8 +175,10 @@ pub fn render_project(path: &Path, args: RenderArgs) -> Result<Value, Failure> {
     let out = args.out.map_or_else(|| dir.join(format!("{name}.mp4")), Path::to_path_buf);
     let out = std::path::absolute(&out).unwrap_or(out);
     Ok(with_page(&prepared, |page| {
-        let pieces = crate::project::pieces::plan(&prepared, &out, args.fresh)?;
-        render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers: args.workers, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint, pieces: Some(&pieces) })
+        // An encoder whose video cannot be joined draws every frame anyway.
+        let joins = crate::encode::joins(args.encoder.unwrap_or(crate::encode::default_h264_encoder()));
+        let pieces = joins.then(|| crate::project::pieces::plan(&prepared, &out, args.fresh, |frames| render::walk(&page, frames))).transpose()?;
+        render::run(render::Options { page, out: &out, progress: args.progress, encoder: args.encoder, tuning: args.tuning, workers: args.workers, gpu: args.gpu, scale: args.scale, small_paint: args.small_paint, pieces: pieces.as_ref() })
     })?)
 }
 

@@ -2,7 +2,7 @@
 //! size and frame rate. Projects are rendered by building their page (`project::page`) first.
 
 use crate::audio::Clip;
-use crate::project::pieces::{self, Pieces};
+use crate::project::pieces::{self, Pieces, Walked};
 use serde_json::{Map, Value, json};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ pub fn run(opts: Options) -> Result<Value, String> {
     create_parent(opts.out)?;
     let (mut gpu, mut gpu_why) = (kept.as_ref().and_then(|k| k.gpu).unwrap_or(true), String::from("every frame reused"));
     let mut render_secs = 0.0;
-    let known = kept.as_ref().and_then(|k| k.report.clone());
+    let known = kept.as_ref().and_then(|k| k.report.clone().or_else(|| k.pieces.page_report.clone().map(Some)));
     let report = if let (0, Some(report)) = (drawn, &known) {
         report.clone()
     } else {
@@ -349,6 +349,22 @@ pub fn stills(page: &Page, frames: &[u32], out: &dyn Fn(u32) -> PathBuf, gpu: bo
         _ => e,
     })?;
     Ok(frames.iter().map(|f| json!({ "png": out(*f), "frame": f, "width": scaling.width, "height": scaling.height, "scale": scale })).collect())
+}
+
+/// What the page holds at each frame of `frames`, without painting it (see project/walk.js). `None`
+/// when that fails: then those frames are drawn, which shows what is wrong.
+pub fn walk(page: &Page, frames: &[Range<u32>]) -> Option<Walked> {
+    let count: u32 = frames.iter().map(|r| r.end - r.start).sum();
+    crate::progress::stage(&format!("Looking for what changed in {count} frames"));
+    let loaded = load(page, None).ok()?;
+    let ranges = json!(frames.iter().map(|r| [r.start, r.end]).collect::<Vec<_>>()).to_string();
+    let script = include_str!("project/walk.js").replacen("= FRAMES", &format!("= {ranges}"), 1);
+    let html = std::fs::read_to_string(&loaded.file).ok()? + "\n<script>" + &script + "</script>";
+    crate::files::write(&loaded.file, html.as_bytes()).ok()?;
+    let job = crate::engine::Job { url: &loaded.url, width: page.width, height: page.height, frames: 1, workers: 1, gpu: false, scale: 1.0, report: true };
+    let found: Value = serde_json::from_str(&crate::engine::report(&job).ok()??).ok()?;
+    let looks = found["looks"].as_array()?.iter().map(|l| l.as_str().map(str::to_string)).collect();
+    Some(Walked { looks, report: found["report"].as_str().map(str::to_string) })
 }
 
 /// `karka map`: the page's report after it noted what each project clip (`spans`: its frames) shows.
@@ -594,7 +610,7 @@ mod tests {
         }
         video.finish().unwrap();
 
-        let pieces = Pieces { dir: dir.clone(), list: vec![(1, 0..20), (2, 20..40)], report: 0, fresh: false };
+        let pieces = Pieces { dir: dir.clone(), list: vec![(1, 0..20), (2, 20..40)], report: 0, page_report: None, fresh: false };
         let page = Page { path: &dir, frames: 40, props: "{}", width: 128, height: 128, fps: 30 };
         let out = dir.join("out.mp4");
         let mut kept = Kept { pieces: &pieces, how: 0, gpu: None, auto: true, missing: vec![1], report: None, tmp: tmp.clone() };
