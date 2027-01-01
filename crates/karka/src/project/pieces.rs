@@ -7,13 +7,17 @@
 //!   one it is. A clip moved in time looks the same.
 //! - Pieces are cut where the picture says so (a clip comes or goes, or the hash is a multiple of
 //!   `EVERY`), not every N frames, so after an insert the cuts fall in the same places again.
+//!
+//! A scene's hash holds its code, so any edit of the code changes all its frames. Most of them still
+//! show the same: the page is walked through without painting, and a frame is known by the page's
+//! HTML instead (`settle`, walk.js).
 
 use super::packages::reachable;
 use super::page::Prepared;
 use super::{int, tracks};
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -26,6 +30,12 @@ const EVERY: u64 = 60;
 const MAX: u32 = 240;
 /// Pieces no recent render used are deleted, oldest first, when the folder is bigger than this.
 const KEEP_BYTES: u64 = 4 << 30;
+/// Walk through the page only for this many frames or more: fewer are drawn in the time it takes to
+/// start Chromium once more.
+// shortcut: calibrated on one 8 GB M1, re-measure on other machines.
+const MIN_WALK: usize = 600;
+/// How many frames' looks a project remembers, so that undoing an edit needs no walk.
+const KEEP_LOOKS: usize = 30_000;
 
 /// The pieces of a project's video, and where they are kept.
 pub struct Pieces {
@@ -34,6 +44,8 @@ pub struct Pieces {
     pub list: Vec<(u64, Range<u32>)>,
     /// The hash of all the page's report (its audio) depends on.
     pub report: u64,
+    /// The page's report, if planning already had to ask for it.
+    pub page_report: Option<String>,
     /// Use nothing from earlier renders.
     pub fresh: bool,
 }
@@ -44,6 +56,16 @@ struct Look {
     all: u64,
     /// The same for every frame showing the same clips.
     clips: u64,
+    /// For a frame with a scene: what its picture depends on besides the page's HTML.
+    beside: Option<u64>,
+}
+
+/// What walking through the page found (see walk.js).
+pub struct Walked {
+    /// For each frame asked for, a hash of the page; `None` (or missing, at the end) when its HTML
+    /// does not tell all it shows.
+    pub looks: Vec<Option<String>>,
+    pub report: Option<String>,
 }
 
 pub(crate) fn hash(value: impl Hash) -> u64 {
@@ -52,19 +74,73 @@ pub(crate) fn hash(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// The pieces of `prepared`, to be rendered to `out`.
-pub fn plan(prepared: &Prepared, out: &Path, fresh: bool) -> Result<Pieces, String> {
+/// The pieces of `prepared`, to be rendered to `out`. `walk` goes through frames of its page.
+pub fn plan(prepared: &Prepared, out: &Path, fresh: bool, walk: impl FnOnce(&[Range<u32>]) -> Option<Walked>) -> Result<Pieces, String> {
     let dir = prepared.dir.join(".karka/pieces");
     crate::files::create_dir(&dir)?;
     let project = &prepared.project;
     let used = reachable(&prepared.sources, &super::page::scene_files(Some(project))).0;
     let code: Vec<&str> = used.iter().filter_map(|f| prepared.sources.get(f)?.as_str()).collect();
     let assets = assets_version(&prepared.dir, &dir.join("files.json"), out, &code)?;
-    let looks = looks(prepared, assets)?;
+    let mut looks = looks(prepared, assets)?;
+    let memory = dir.join(format!("looks-{:016x}", hash(super::page::scene_files(Some(project)))));
+    let mut known = if fresh { Vec::new() } else { remembered(&memory) };
+    let page_report = settle(&mut looks, &mut known, walk);
+    if !known.is_empty() {
+        remember(&memory, &known)?;
+    }
     let base = hash([&project["width"], &project["height"], &project["fps"], &project["background"]].map(Value::to_string));
     let list = cut(&looks).into_iter().map(|r| (hash((base, looks[r.start as usize..r.end as usize].iter().map(|l| l.all).collect::<Vec<_>>())), r)).collect();
     let report = hash((project.to_string(), json!(prepared.sources).to_string(), &prepared.packages.modules, assets));
-    Ok(Pieces { dir, list, report, fresh })
+    Ok(Pieces { dir, list, report, page_report, fresh })
+}
+
+/// Know the frames with a scene by what the page holds, not by the scene's code. `known` has that for
+/// frames seen before (a look from the code, and the one to use), and is brought up to date, this
+/// video's first. Returns the page's report when it had to be walked through.
+fn settle(looks: &mut [Look], known: &mut Vec<(u64, u64)>, walk: impl FnOnce(&[Range<u32>]) -> Option<Walked>) -> Option<String> {
+    let mut map: HashMap<u64, u64> = known.iter().copied().collect();
+    let unknown: Vec<u32> = (0..looks.len() as u32).filter(|&n| looks[n as usize].beside.is_some() && !map.contains_key(&looks[n as usize].all)).collect();
+    let ranges: Vec<Range<u32>> = unknown.chunk_by(|a, b| a + 1 == *b).map(|r| r[0]..r[r.len() - 1] + 1).collect();
+    let walked = (unknown.len() >= MIN_WALK).then(|| walk(&ranges)).flatten();
+    for (i, &n) in unknown.iter().enumerate() {
+        let look = looks[n as usize];
+        let page = walked.as_ref().and_then(|w| w.looks.get(i)?.as_ref());
+        map.entry(look.all).or_insert_with(|| page.map_or(look.all, |page| hash((page, look.beside))));
+    }
+    let mut used = HashSet::new();
+    let mut now = Vec::new();
+    for look in looks.iter_mut().filter(|l| l.beside.is_some()) {
+        let to = map[&look.all];
+        if used.insert(look.all) {
+            now.push((look.all, to));
+        }
+        look.all = to;
+    }
+    let room = KEEP_LOOKS.saturating_sub(now.len());
+    now.extend(known.iter().filter(|(from, _)| !used.contains(from)).take(room));
+    *known = now;
+    walked.and_then(|w| w.report)
+}
+
+/// This build of karka: another one may draw the same code differently.
+pub(crate) fn build() -> u64 {
+    hash(std::env::current_exe().ok().and_then(|exe| stamp(&exe)))
+}
+
+/// The looks an earlier render by this build left in `file`: pairs of numbers after the build's.
+fn remembered(file: &Path) -> Vec<(u64, u64)> {
+    let bytes = std::fs::read(file).unwrap_or_default();
+    let mut numbers = bytes.as_chunks::<8>().0.iter().map(|b| u64::from_le_bytes(*b));
+    if numbers.next() != Some(build()) {
+        return Vec::new();
+    }
+    std::iter::from_fn(|| Some((numbers.next()?, numbers.next()?))).collect()
+}
+
+fn remember(file: &Path, known: &[(u64, u64)]) -> Result<(), String> {
+    let numbers = std::iter::once(build()).chain(known.iter().flat_map(|&(from, to)| [from, to]));
+    write_whole(file, &numbers.flat_map(u64::to_le_bytes).collect::<Vec<u8>>())
 }
 
 /// Where to cut a video of these frames.
@@ -125,19 +201,24 @@ fn looks(prepared: &Prepared, assets: u64) -> Result<Vec<Look>, String> {
     let mut pictures = HashMap::new();
     (0..prepared.duration)
         .map(|n| {
-            let (mut all, mut clips) = (DefaultHasher::new(), DefaultHasher::new());
+            let (mut all, mut clips, mut beside) = (DefaultHasher::new(), DefaultHasher::new(), DefaultHasher::new());
+            let mut scene = false;
             for s in shown.iter().filter(|s| (s.from..s.from + s.duration).contains(&n)) {
                 let at = n - s.from;
                 (s.hash, s.runs_from).hash(&mut clips);
                 s.hash.hash(&mut all);
                 if s.scene {
                     at.hash(&mut all);
+                    // The HTML has the names of the files it shows, not what is in them.
+                    assets.hash(&mut beside);
+                    scene = true;
                 } else {
-                    fade(s.clip, at, s.duration).hash(&mut all);
-                    picture(s.clip, at, &mut pictures)?.hash(&mut all);
+                    let shows = (fade(s.clip, at, s.duration), picture(s.clip, at, &mut pictures)?);
+                    shows.hash(&mut all);
+                    (s.hash, shows).hash(&mut beside);
                 }
             }
-            Ok(Look { all: all.finish(), clips: clips.finish() })
+            Ok(Look { all: all.finish(), clips: clips.finish(), beside: scene.then(|| beside.finish()) })
         })
         .collect()
 }
@@ -336,7 +417,7 @@ mod tests {
         assert!(cuts.windows(2).all(|w| w[0].end == w[1].start));
         assert!(cuts[..cuts.len() - 1].iter().all(|r| (MIN..=MAX).contains(&(r.end - r.start))), "{cuts:?}");
         assert!(cuts.iter().any(|r| r.start == 1000), "a cut where one clip ends and the next starts");
-        assert_eq!(cut(&[Look { all: 1, clips: 1 }]), vec![0..1]);
+        assert_eq!(cut(&[Look { all: 1, clips: 1, beside: None }]), vec![0..1]);
     }
 
     #[test]
@@ -496,6 +577,60 @@ mod tests {
         for code in ["", "import other from './other.txt'", "// see notes.txt (or not)", "fetch(`${name}.md`)"] {
             assert!(!counts(code), "{code}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_scene_is_known_by_its_page_when_that_tells_all() {
+        let of = |code: &str, assets: u64| looks(&prepared(json!([track(json!([scene(0, 900, "a.tsx"), text(900, 50, "end")]))]), &[("a.tsx", code)]), assets).unwrap();
+        let walked = |changed: Range<usize>, blind: Range<usize>| Walked { looks: (0..900).map(|n| (!blind.contains(&n)).then(|| format!("{n}{}", changed.contains(&n)))).collect(), report: Some("r".into()) };
+        let all = |looks: &[Look]| looks.iter().map(|l| l.all).collect::<Vec<_>>();
+        let differ = |a: &[Look], b: &[Look]| (0..a.len()).filter(|&n| a[n].all != b[n].all).collect::<Vec<_>>();
+
+        let (mut first, mut known) = (of("one", 0), Vec::new());
+        let report = settle(&mut first, &mut known, |ranges| {
+            assert!(matches!(ranges, [Range { start: 0, end: 900 }]), "not the text after it");
+            Some(walked(0..0, 0..0))
+        });
+        assert_eq!((report.as_deref(), known.len()), (Some("r"), 900));
+        // The same again: no walk. Other code: only the frames whose page changed.
+        let mut again = of("one", 0);
+        assert_eq!(settle(&mut again, &mut known, |_| panic!("walked for nothing")), None);
+        assert_eq!(all(&again), all(&first));
+        let mut edited = of("two", 0);
+        settle(&mut edited, &mut known, |_| Some(walked(300..340, 0..0)));
+        assert_eq!(differ(&first, &edited), (300..340).collect::<Vec<_>>());
+        assert_eq!(known.len(), 1800, "undoing it needs no walk");
+        // Pages that do not tell all, a walk that fails or stops early: known by the code.
+        let mut blind = of("three", 0);
+        settle(&mut blind, &mut known.clone(), |_| Some(walked(0..0, 10..20)));
+        assert_eq!(differ(&first, &blind), (10..20).collect::<Vec<_>>());
+        for looks in [None, Some(Vec::new())] {
+            let mut failed = of("three", 0);
+            settle(&mut failed, &mut known.clone(), |_| looks.map(|looks| Walked { looks, report: None }));
+            assert_eq!(all(&failed), all(&of("three", 0)));
+        }
+        // The same HTML with a changed file behind it is another picture.
+        let mut file = of("one", 1);
+        settle(&mut file, &mut known.clone(), |_| Some(walked(0..0, 0..0)));
+        assert_eq!(differ(&first, &file).len(), 900);
+        // A short scene is drawn rather than walked through.
+        let mut short = looks(&prepared(json!([track(json!([scene(0, 60, "a.tsx")]))]), &CODE), 0).unwrap();
+        settle(&mut short, &mut Vec::new(), |_| panic!("too short"));
+    }
+
+    #[test]
+    fn looks_are_remembered_for_this_build_only() {
+        let dir = tmp("looks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("looks");
+        assert_eq!(remembered(&file), []);
+        remember(&file, &[(1, 2), (3, u64::MAX)]).unwrap();
+        assert_eq!(remembered(&file), [(1, 2), (3, u64::MAX)]);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(remembered(&file), []);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

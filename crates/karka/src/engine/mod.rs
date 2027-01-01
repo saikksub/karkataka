@@ -144,6 +144,13 @@ where
     }
 }
 
+/// The report of `job`'s page alone. In a process of its own, because Chromium can start only once in
+/// each and a render usually follows.
+pub fn report(job: &Job) -> Result<Option<String>, String> {
+    check(job)?;
+    worker::render_parallel(&Job { frames: 1, workers: 1, report: true, ..*job }, 1, |_, _| Ok(()))
+}
+
 /// Frames each paint mode renders in the trial before timing starts, then frames timed.
 const TRIAL_WARMUP: u32 = 10;
 const TRIAL_FRAMES: u32 = 30;
